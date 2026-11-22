@@ -22,7 +22,8 @@
     body #simoCallMini { right: 12px; bottom: 12px; }
     body.simo-extension-call-banner #simoCallMini { display: none !important; }
     body #simoOutgoingRing { top: 12px; }
-    body.simo-extension-call-banner #simoIncomingRing,
+    body #simoIncomingRing { top: 12px; }
+    body.simo-extension-call-banner:has(#simoIncomingRing:not([hidden])) #simoCallHangup,
     body.simo-extension-call-banner #simoCallAnswer { display: none !important; }
     body #simoConnectNotice, body #simoCallNotice { top: auto !important; bottom: 12px; }
     #simoMessagesPanel .sc-composer {
@@ -45,8 +46,8 @@
     }
   </style>
   {% if view_token %}
-  <script src="{{ url_for('static', filename='simo-connect-extension.js', v='chrome-030') }}" defer></script>
-  <script src="{{ url_for('static', filename='simo-calling-beta.js', v='website-answer-2') }}" defer></script>
+  <script src="{{ url_for('static', filename='simo-connect-extension.js', v='panel-incoming-1') }}" defer></script>
+  <script src="{{ url_for('static', filename='simo-calling-beta.js', v='panel-incoming-1') }}" defer></script>
   <script src="{{ url_for('static', filename='simo-connect-messages.js', v='chrome-030') }}" defer></script>
   {% endif %}
 </head>
