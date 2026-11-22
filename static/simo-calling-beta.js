@@ -20,6 +20,60 @@
   let ringAudio = null;
   let ringTimer = null;
   let ringGain = null;
+  let panelIncomingEnabled = false;
+  let incomingClaim = null;
+  let incomingPresented = false;
+  let handedOffCall = '';
+  const websiteAnswer = !embeddedConnect ? new URLSearchParams(location.hash.slice(1)).get('simo-answer') : '';
+
+  function websiteHandoff() {
+    if (!myHandle) return null;
+    try {
+      const handoff = JSON.parse(localStorage.getItem('simo-website-answer:' + myHandle));
+      return handoff?.expires > Date.now() ? handoff : null;
+    } catch { return null; }
+  }
+
+  function clearWebsiteHandoff(callId) {
+    if (websiteHandoff()?.callId !== callId) return;
+    try { localStorage.removeItem('simo-website-answer:' + myHandle); } catch {}
+  }
+
+  function ownsIncoming() {
+    return incomingClaim?.owned || (!embeddedConnect && !navigator.locks?.request);
+  }
+
+  function releaseIncomingClaim() {
+    const claim = incomingClaim;
+    incomingClaim = null;
+    claim?.release?.();
+  }
+
+  function shouldClaimIncoming() {
+    // A ready Chrome panel reserves incoming calls. A website tab only claims a pending call.
+    if (embeddedConnect ? !panelIncomingEnabled : !incoming) return false;
+    const handoff = websiteHandoff();
+    if (embeddedConnect) {
+      return !(incoming && incoming === handedOffCall) &&
+        !(handoff && (!incoming || handoff.callId === incoming));
+    }
+    return handoff?.callId !== incoming || handoff.preferredUntil <= Date.now() || websiteAnswer === incoming;
+  }
+
+  function claimIncoming() {
+    if (!myHandle || incomingClaim || !navigator.locks?.request || !shouldClaimIncoming()) return;
+    const claim = {owned: false, release: null};
+    incomingClaim = claim;
+    navigator.locks.request('simo-connect-incoming:' + myHandle, {ifAvailable:true}, async lock => {
+      if (!lock || incomingClaim !== claim || !shouldClaimIncoming()) return;
+      const untilReleased = new Promise(resolve => { claim.release = resolve; });
+      claim.owned = true;
+      presentIncomingCall();
+      await untilReleased;
+    }).catch(() => {}).finally(() => {
+      if (incomingClaim === claim) incomingClaim = null;
+    });
+  }
 
   function enableRingAudio() {
     const Audio = window.AudioContext || window.webkitAudioContext;
@@ -29,13 +83,11 @@
       if (ringAudio.state === 'suspended') void ringAudio.resume().catch(() => {});
     } catch {}
   }
-  if (!embeddedConnect) {
-    document.addEventListener('pointerdown', enableRingAudio, {passive: true, once: true});
-    document.addEventListener('keydown', enableRingAudio, {once: true});
-  }
+  document.addEventListener('pointerdown', enableRingAudio, {passive: true, once: true});
+  document.addEventListener('keydown', enableRingAudio, {once: true});
 
   function playRing() {
-    if (ringAudio?.state !== 'running') return;
+    if (ringTimer !== null || ringAudio?.state !== 'running') return;
     ringGain = ringAudio.createGain();
     ringGain.gain.value = 0.12;
     ringGain.connect(ringAudio.destination);
@@ -163,6 +215,9 @@
     if($('simoCallMicToggle'))$('simoCallMicToggle').textContent='Mute microphone';
     if($('simoCallCameraToggle'))$('simoCallCameraToggle').textContent='Turn camera off';
     current=''; incoming=null; pendingIce=[]; calling=false; answering=false;callAccepted=false;outgoingAccepted=false;pendingOffer=null;
+    incomingPresented = false;
+    handedOffCall = '';
+    if (!embeddedConnect) releaseIncomingClaim();
     hideOutgoing();
     updateCallView();
     if($('simoCallMini'))$('simoCallMini').hidden=true;
@@ -241,6 +296,18 @@
   }
   async function flushIce() {if(!pc?.remoteDescription)return;while(pendingIce.length) await pc.addIceCandidate(pendingIce.shift()).catch(()=>{});}
   let targetContactId = '';
+  function recipientHandle() {
+    return $('simoCallTarget').value.trim().replace(/^@+/, '').toLowerCase();
+  }
+  function validateRecipient(handle) {
+    const message = !/^[a-z][a-z0-9_]{2,23}$/.test(handle)
+      ? 'Enter their Simo handle, with no spaces (for example, @simo2test).'
+      : handle === myHandle ? 'Enter the other person’s handle. You entered your own.' : '';
+    if (!message) return true;
+    say(message);
+    $('simoCallTarget').focus();
+    return false;
+  }
   async function begin(mode='audio') {
     if(guestMode){say('Sign in or create a Simo account to place calls.');showGuestGate();return;}
     if (!myHandle) {
@@ -249,11 +316,11 @@
       return;
     }
     if(calling || current)return;
+    let handle = recipientHandle();
+    const contactId = targetContactId;
+    if (!contactId && !validateRecipient(handle)) return;
     const attempt = ++callAttempt;
     try {
-      let handle = String($('simoCallTarget').value||'').trim().replace(/^@/,'');
-      const contactId = targetContactId;
-      if(!handle){say('Enter the recipient handle.');return;}
       calling=true;callMode=mode;preferredMode=mode;remoteHandle=cleanHandle(handle);updateVideoIdentity();
       updateCallView();
       if(mobile.matches)say('Requesting '+(mode==='video'?'camera and microphone':'microphone')+' access…');
@@ -283,7 +350,7 @@
       say(message);notice(message, 18000);cleanup();}}
   }
   async function answer() {
-    if (embeddedConnect || !incoming || answering || callAccepted) return;
+    if (!ownsIncoming() || !incoming || answering || callAccepted) return;
     const attempt = ++callAttempt;
     answering=true;
     syncCallStatus();
@@ -293,6 +360,7 @@
     ringAnswer.disabled = true;
     ringAnswer.textContent = 'Answering…';
     $('simoRingError').textContent = '';
+    $('simoRingWebsite').hidden = true;
     try {
       current=incoming;
       if(mobile.matches)showCallPanel(callMode);
@@ -306,6 +374,7 @@
       await send('accept');
       if (attempt !== callAttempt) return;
       callAccepted=true;
+      clearWebsiteHandoff(incoming);
       if(incomingTitle){document.title=originalTitle;incomingTitle=false;}
       hideRing();
       updateCallView();
@@ -318,7 +387,10 @@
       if (attempt === callAttempt) {
         const mediaMessage = !callAccepted && !local ? mediaAccessMessage(e) : '';
         if (mediaMessage) {
-          $('simoRingError').textContent = mediaMessage;
+          $('simoRingError').textContent = embeddedConnect
+            ? 'Chrome couldn’t open your devices in the side panel. You can answer this call on the Simo website.'
+            : mediaMessage;
+          $('simoRingWebsite').hidden = !embeddedConnect;
           $('simoCallAnswer').hidden = false;
           say(mediaMessage);
           return;
@@ -355,30 +427,22 @@
     if (peer === pc) await send('answer', {sdp:peer.localDescription.toJSON()});
   }
   async function end() {
-    if ((embeddedConnect && incoming && !callAccepted) || (!current && !calling && !answering)) return;
+    if ((incoming && !callAccepted && !ownsIncoming()) || (!current && !calling && !answering)) return;
     const id = current;
     const kind = incoming && !callAccepted ? 'decline' : 'hangup';
     cleanup();
     say('Call ended — returned to standby.');
-    if (id) await api('signal', {call_id:id, kind, data:{}}).catch(()=>{});
+    if (id) {
+      await api('signal', {call_id:id, kind, data:{}}).catch(()=>{});
+      clearWebsiteHandoff(id);
+    }
     await missedCheck();
   }
-  async function eventHandler(ev) {
-    if(ev.kind==='incoming') {
-      if (current || incoming || calling) {
-        if (!embeddedConnect && ev.call_id !== current) {
-          await api('signal', {call_id:ev.call_id, kind:'decline', data:{}}).catch(()=>{});
-        }
-        return;
-      }
-      incoming=ev.call_id; current=ev.call_id;callMode=ev.data.mode==='video'?'video':'audio';remoteHandle=cleanHandle(ev.data.from);updateVideoIdentity();
-      // Incoming calls have a separate, compact, accessible alert. Preserve the workspace.
-      if(!mobile.matches)panel.hidden=true;
-      updateCallView();
-      $('simoCallStart').disabled = true;
-      $('simoCallStartVideo').disabled = true;
-      if (embeddedConnect) return;
-      showRing(ev.data.from, callMode);
+  function presentIncomingCall() {
+    if (!incoming || !ownsIncoming() || incomingPresented) return;
+    incomingPresented = true;
+    showRing(remoteHandle, callMode);
+    if (!embeddedConnect) {
       document.title=(callMode==='video'?'📹 Incoming video call':'☎ Incoming audio call')+' — Simo';incomingTitle=true;
       if(document.hidden && 'Notification' in window && Notification.permission==='granted'){
         try {
@@ -389,11 +453,30 @@
           browserRingNotice.onclick = () => { window.focus(); showCallPanel(callMode); };
         } catch {}
       }
-      stopRingAudio();
-      playRing();
-      $('simoCallAnswer').textContent=callMode==='video'?'📹 Answer video call':'Answer audio call';
-      $('simoCallAnswer').hidden=false;$('simoCallHangup').hidden=false;
-      say('Incoming ' + callMode + ' call from @' + remoteHandle);
+    }
+    playRing();
+    $('simoCallAnswer').textContent=callMode==='video'?'📹 Answer video call':'Answer audio call';
+    $('simoCallAnswer').hidden=false;
+    $('simoCallHangup').hidden=false;
+    say('Incoming ' + callMode + ' call from @' + remoteHandle);
+    syncCallStatus();
+  }
+  async function eventHandler(ev) {
+    if(ev.kind==='incoming') {
+      if (current || incoming || calling) {
+        if ((!embeddedConnect || panelIncomingEnabled) && ev.call_id !== current &&
+            (!incoming || callAccepted || ownsIncoming())) {
+          await api('signal', {call_id:ev.call_id, kind:'decline', data:{}}).catch(()=>{});
+        }
+        return;
+      }
+      incoming=ev.call_id; current=ev.call_id;callMode=ev.data.mode==='video'?'video':'audio';remoteHandle=cleanHandle(ev.data.from);updateVideoIdentity();
+      // Incoming calls have a separate, compact, accessible alert. Preserve the workspace.
+      if(!mobile.matches)panel.hidden=true;
+      updateCallView();
+      $('simoCallStart').disabled = true;
+      $('simoCallStartVideo').disabled = true;
+      presentIncomingCall();
       return;
     }
     if(ev.call_id!==current)return;
@@ -412,6 +495,7 @@
       if(ev.kind==='answer' && pc) {await pc.setRemoteDescription(ev.data.sdp);await flushIce();}
       if(ev.kind==='ice' && ev.data.candidate) {if(pc?.remoteDescription) await pc.addIceCandidate(ev.data.candidate);else pendingIce.push(ev.data.candidate);}
       if (ev.kind === 'decline' || ev.kind === 'hangup') {
+        clearWebsiteHandoff(ev.call_id);
         cleanup();
         say(ev.kind === 'decline'
           ? 'Call declined — returned to standby.'
@@ -425,6 +509,7 @@
     try {
       const result = await api('poll?after=' + last + (watch ? '&watch=' + encodeURIComponent(watch) : ''));
       if (watch && watch === incoming && !answering && !callAccepted && result.watch_state && result.watch_state !== 'ringing') {
+        clearWebsiteHandoff(watch);
         cleanup();
         if (!embeddedConnect) {
           say(result.watch_state === 'active' ? 'Call answered in another Simo window.' : 'Call ended.');
@@ -435,8 +520,13 @@
         await eventHandler(event);
       }
       last = Math.max(last, result.cursor || 0);
+      claimIncoming();
     } catch (error) {
-      if (error.status === 401 && current) cleanup();
+      if (error.status === 401) {
+        if (current) cleanup();
+        releaseIncomingClaim();
+        myHandle = '';
+      }
       say(error.message);
     } finally { busy = false; }
   }
@@ -450,6 +540,8 @@
     body:has(#simoIncomingRing:not([hidden]), #simoOutgoingRing:not([hidden])) #simoCallNotice{display:none}
     #simoIncomingRing strong{display:block;font-size:19px;line-height:1.2;margin:3px 0}
     #simoRingError:not(:empty){margin-top:8px;color:#fff0be}
+    #simoRingWebsite{display:inline-block;margin-top:10px;color:#fff;font-weight:750;text-decoration:underline}
+    #simoRingWebsite[hidden]{display:none}
     #simoIncomingRing button:disabled{opacity:.7;cursor:wait}
     #simoIncomingRing .simo-ring-actions{display:flex;gap:10px;margin-top:12px}
     #simoIncomingRing button{flex:1;border:1px solid #bdfadb;border-radius:11px;padding:12px 8px;
@@ -500,7 +592,8 @@
     #simoCallMini button{border-radius:7px;padding:6px;border:1px solid #7eb4d8;background:#194f70;color:#fff;cursor:pointer}
     #simoCallingPanel{max-height:min(65vh,600px)!important;bottom:185px!important}
     #simoCallContacts{margin:10px 0;padding:10px;border:1px solid #426b8a;border-radius:10px}
-    #simoCallContacts select{width:100%;padding:8px;background:#102f4b;color:#fff;border:1px solid #5e91b6;border-radius:8px}
+    #simoCallContacts select{width:100%;padding:8px;background:#102f4b;color:#fff;border:1px solid #5e91b6;border-radius:8px;margin-bottom:8px}
+    #simoCallTargetHelp{display:block}
     #simoCallContacts .contact-row{display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-top:5px}
     #simoCallContacts .contact-row input{min-width:0;flex:1 1 100px;width:auto!important;margin:0!important}
     #simoCallContacts button{margin:0!important}
@@ -517,11 +610,27 @@
   const style=document.createElement('style');style.textContent=css+extraCss;document.head.appendChild(style);
   const btn=document.createElement('button');btn.id='simoCallingBtn';btn.type='button';btn.textContent='☎ Simo Audio / Video';
   const panel=document.createElement('section');panel.id='simoCallingPanel';panel.hidden=true;
-  panel.innerHTML=`<button id="simoCallClose" type="button" aria-label="Minimize calling panel">— Minimize</button><h3 style="margin:0 0 10px"><span id="simoCallHeading">☎ Simo Calling</span><span id="simoCallMissedCount"></span></h3><small class="simo-call-description">One-to-one browser voice/video between signed-in Simo users. No telephone numbers or voicemail yet.</small><p id="simoCallStatus" role="status">Sign in to use calling.</p><div class="simo-call-setup"><form id="simoCallHandleSetup" class="simo-handle-setup" aria-labelledby="simoCallHandleTitle"><div id="simoCallHandleGuide" hidden><strong id="simoCallHandleTitle">Set up your Simo handle</strong><p>Tap Your Simo handle, choose a name, then tap Save my handle. Use it for texts, voice calls, and video calls.</p></div><label>Your Simo handle<input id="simoCallHandle" maxlength="24" placeholder="e.g. simo_friend" autocomplete="off" autocapitalize="none" spellcheck="false" required></label><button type="submit" id="simoCallSave">Save my handle</button></form><hr style="border:0;border-top:1px solid #35536a;margin:12px 0"><label>Call another handle<input id="simoCallTarget" maxlength="25" placeholder="@friend_handle" autocomplete="off"></label><div class="simo-call-start-buttons"><button type="button" id="simoCallStart">Voice call</button><button type="button" id="simoCallStartVideo">Video call</button></div></div><p id="simoCallLiveStatus" role="status" hidden></p><div class="simo-call-actions"><button type="button" id="simoCallAnswer" hidden>Answer</button><button type="button" id="simoCallHangup" hidden>Decline / Hang up</button><div id="simoCallVideoControls" hidden><button type="button" id="simoCallMicToggle">Mute microphone</button><button type="button" id="simoCallCameraToggle" hidden>Turn camera off</button></div></div><div id="simoCallVideoGrid"><div class="simo-video-tile" id="simoRemoteVideoTile" hidden><video id="simoCallRemoteVideo" autoplay playsinline hidden aria-label="Other participant video"></video><span class="simo-video-id" id="simoRemoteVideoLabel">Other participant</span></div><div class="simo-video-tile" id="simoLocalVideoTile" hidden><video id="simoCallLocalVideo" autoplay muted playsinline hidden aria-label="Your camera preview"></video><span class="simo-video-id" id="simoLocalVideoLabel">You</span></div></div><div id="simoCallMissedList" aria-label="Missed calls"></div><audio id="simoCallAudio" autoplay playsinline></audio>`;
+  panel.innerHTML=`<button id="simoCallClose" type="button" aria-label="Minimize calling panel">— Minimize</button><h3 style="margin:0 0 10px"><span id="simoCallHeading">☎ Simo Calling</span><span id="simoCallMissedCount"></span></h3><small class="simo-call-description">One-to-one browser voice/video between signed-in Simo users. No telephone numbers or voicemail yet.</small><p id="simoCallStatus" role="status">Sign in to use calling.</p><div class="simo-call-setup"><form id="simoCallHandleSetup" class="simo-handle-setup" aria-labelledby="simoCallHandleTitle"><div id="simoCallHandleGuide" hidden><strong id="simoCallHandleTitle">Set up your Simo handle</strong><p>Tap Your Simo handle, choose a name, then tap Save my handle. Use it for texts, voice calls, and video calls.</p></div><label>Your Simo handle<input id="simoCallHandle" maxlength="24" placeholder="e.g. simo_friend" autocomplete="off" autocapitalize="none" spellcheck="false" required></label><button type="submit" id="simoCallSave">Save my handle</button></form><hr style="border:0;border-top:1px solid #35536a;margin:12px 0"><div class="simo-call-start-buttons"><button type="button" id="simoCallStart">Voice call</button><button type="button" id="simoCallStartVideo">Video call</button></div></div><p id="simoCallLiveStatus" role="status" hidden></p><div class="simo-call-actions"><button type="button" id="simoCallAnswer" hidden>Answer</button><button type="button" id="simoCallHangup" hidden>Decline / Hang up</button><div id="simoCallVideoControls" hidden><button type="button" id="simoCallMicToggle">Mute microphone</button><button type="button" id="simoCallCameraToggle" hidden>Turn camera off</button></div></div><div id="simoCallVideoGrid"><div class="simo-video-tile" id="simoRemoteVideoTile" hidden><video id="simoCallRemoteVideo" autoplay playsinline hidden aria-label="Other participant video"></video><span class="simo-video-id" id="simoRemoteVideoLabel">Other participant</span></div><div class="simo-video-tile" id="simoLocalVideoTile" hidden><video id="simoCallLocalVideo" autoplay muted playsinline hidden aria-label="Your camera preview"></video><span class="simo-video-id" id="simoLocalVideoLabel">You</span></div></div><div id="simoCallMissedList" aria-label="Missed calls"></div><audio id="simoCallAudio" autoplay playsinline></audio>`;
   const contactsBox=document.createElement('div');contactsBox.id='simoCallContacts';contactsBox.hidden=true;
-  contactsBox.innerHTML='<label>Saved contacts<select id="simoContactsSelect"><option value="">Choose a contact…</option></select></label><div class="contact-row"><input id="simoContactNickname" maxlength="48" placeholder="Nickname (e.g. Mom)"><button id="simoContactSave" type="button">Save contact</button><button id="simoContactRemove" type="button">Remove</button></div><label style="display:block;margin-top:6px"><input id="simoContactFavorite" type="checkbox" style="width:auto"> Favorite</label>';
+  contactsBox.innerHTML=`
+    <label>Saved contacts
+      <select id="simoContactsSelect"><option value="">Choose a contact…</option></select>
+    </label>
+    <label for="simoCallTarget">Recipient’s Simo handle</label>
+    <small id="simoCallTargetHelp">Enter their handle to call them or save them as a contact.</small>
+    <input id="simoCallTarget" maxlength="25" placeholder="@friend_handle" autocomplete="off"
+      autocapitalize="none" spellcheck="false" aria-describedby="simoCallTargetHelp">
+    <label for="simoContactNickname">Nickname (optional)</label>
+    <div class="contact-row">
+      <input id="simoContactNickname" maxlength="48" placeholder="e.g. Mom">
+      <button id="simoContactSave" type="button">Save contact</button>
+      <button id="simoContactRemove" type="button">Remove</button>
+    </div>
+    <label style="display:block;margin-top:6px">
+      <input id="simoContactFavorite" type="checkbox" style="width:auto"> Favorite
+    </label>`;
   const callSetup = panel.querySelector('.simo-call-setup');
-  callSetup.insertBefore(contactsBox, panel.querySelector('#simoCallTarget').closest('label'));
+  callSetup.insertBefore(contactsBox, callSetup.querySelector('.simo-call-start-buttons'));
   const outgoing=document.createElement('aside');outgoing.id='simoOutgoingRing';outgoing.hidden=true;
   outgoing.setAttribute('role','status');outgoing.setAttribute('aria-live','polite');
   outgoing.innerHTML='<strong id="simoOutgoingTitle">Calling…</strong><div id="simoOutgoingTo"></div><div>Ringing — waiting for an answer</div><button id="simoOutgoingCancel" type="button">Cancel call</button>';
@@ -531,15 +640,36 @@
   banner.style.cssText='position:fixed;right:14px;top:80px;z-index:9500;max-width:min(390px,calc(100vw - 28px));border:1px solid #71c9ed;border-radius:12px;padding:12px 15px;background:#103b55;color:#fff;font:600 13px system-ui;box-shadow:0 8px 32px #0008';
   ringNotice=document.createElement('aside');ringNotice.id='simoIncomingRing';ringNotice.hidden=true;
   ringNotice.setAttribute('role','alertdialog');ringNotice.setAttribute('aria-label','Incoming Simo call');
-  ringNotice.innerHTML='<div>🟢 SIMO CONNECT</div><strong id="simoRingTitle">Incoming call</strong><div id="simoRingFrom"></div><div id="simoRingError" role="alert"></div><div class="simo-ring-actions"><button type="button" id="simoRingAnswer">Answer</button><button type="button" id="simoRingDecline" class="simo-decline">Decline</button></div>';
+  ringNotice.innerHTML='<div>🟢 SIMO CONNECT</div><strong id="simoRingTitle">Incoming call</strong><div id="simoRingFrom"></div><div id="simoRingError" role="alert"></div><div class="simo-ring-actions"><button type="button" id="simoRingAnswer">Answer</button><button type="button" id="simoRingDecline" class="simo-decline">Decline</button></div><a id="simoRingWebsite" href="/" target="_blank" rel="noopener" hidden>Answer on Simo website</a>';
   document.body.append(btn,panel,banner,ringNotice,outgoing,mini);
   const dashboardToolbar = document.querySelector('#simoConnectToolbarR1068.simo-connect-toolbar-r1068');
   if (dashboardToolbar) dashboardToolbar.append(mini);
   $('simoRingAnswer').onclick=()=>{$('simoCallAnswer').click();};
   $('simoRingDecline').onclick=()=>{$('simoCallHangup').click();};
+  $('simoRingWebsite').onclick = event => {
+    if (!embeddedConnect || !incoming || !ownsIncoming() || answering || callAccepted) {
+      event.preventDefault();
+      return;
+    }
+    const now = Date.now();
+    handedOffCall = incoming;
+    try {
+      localStorage.setItem('simo-website-answer:' + myHandle, JSON.stringify({
+        callId: incoming, preferredUntil: now + 10000, expires: now + 120000
+      }));
+    } catch {}
+    event.currentTarget.href = '/#simo-answer=' + encodeURIComponent(incoming);
+    hideRing();
+    releaseIncomingClaim();
+    $('simoCallAnswer').hidden = true;
+    $('simoCallHangup').hidden = true;
+    say('Open the new Simo tab and click Answer there.');
+    syncCallStatus();
+  };
   function showRing(from, mode){
     const who=String(from||'unknown').replace(/[^a-z0-9_]/gi,'').slice(0,24);
     $('simoRingError').textContent = '';
+    $('simoRingWebsite').hidden = true;
     $('simoRingAnswer').disabled = false;
     $('simoRingTitle').textContent=mode==='video'?'📹 Incoming video call':'☎ Incoming audio call';
     $('simoRingFrom').textContent='@'+who+' is calling you';
@@ -571,7 +701,8 @@
       for(const c of savedContacts)select.add(new Option((c.favorite?'★ ':'')+c.nickname+' (@'+c.handle+')',c.handle));
       if (savedContacts.some(contact => contact.handle === selectedHandle)) select.value = selectedHandle;
       updateVideoIdentity();
-    }catch(e){say(e.message);}
+      return true;
+    }catch(e){say(e.message);return false;}
   }
   $('simoContactsSelect').onchange=()=>{
     const c=savedContacts.find(x=>x.handle===$('simoContactsSelect').value);if(!c)return;
@@ -580,12 +711,30 @@
     $('simoContactFavorite').checked=!!c.favorite;updateVideoIdentity();
   };
   $('simoContactSave').onclick=async()=>{
-    const handle=$('simoCallTarget').value.trim().replace(/^@/,'');
-    if(!handle){say('Enter a handle to save as a contact.');return;}
-    try{await contactsApi('POST',{handle,nickname:$('simoContactNickname').value.trim(),favorite:$('simoContactFavorite').checked});
-      await loadContacts();$('simoContactsSelect').value=handle;
+    const handle = recipientHandle();
+    if (!validateRecipient(handle)) return;
+    const button = $('simoContactSave');
+    if (button.disabled) return;
+    const nickname = $('simoContactNickname').value.trim() ||
+      savedContacts.find(contact => contact.handle === handle)?.nickname || handle;
+    button.disabled = true;
+    try {
+      await contactsApi('POST',{handle,nickname,favorite:$('simoContactFavorite').checked});
+      if (await loadContacts()) {
+        if (recipientHandle() === handle) {
+          $('simoContactsSelect').value = handle;
+          $('simoContactNickname').value = nickname;
+        }
+        say('Contact saved. Find @' + handle + ' in Saved contacts.');
+      } else {
+        say('Contact saved. Reopen Simo Calling to refresh the list.');
+      }
       window.dispatchEvent(new Event('simo-connect:calling-contacts-changed'));
-      say('Contact saved for your account.');}catch(e){say(e.message);}
+    } catch (error) {
+      say(error.message);
+    } finally {
+      button.disabled = false;
+    }
   };
   $('simoContactRemove').onclick=async()=>{
     const handle=$('simoContactsSelect').value;if(!handle)return;
@@ -613,14 +762,14 @@
     const connection = pc?.connectionState;
     const active = connection === 'connected';
     const inProgress = Boolean(calling || answering || local || outgoingAccepted || callAccepted);
-    const incomingRing = Boolean(incoming && !answering && !callAccepted);
+    const incomingRing = Boolean(incoming && !callAccepted);
     const outgoingRing = Boolean(calling && !outgoing.hidden && !outgoingAccepted);
     const mode = callMode === 'video' ? 'Video' : 'Voice';
     let state = 'idle';
     let label = '';
     if (active) { state = 'active'; label = mode + ' call active'; }
     else if (connection === 'disconnected') { state = 'reconnecting'; label = mode + ' call reconnecting'; }
-    else if (incomingRing) { state = 'incoming'; label = 'Incoming ' + mode.toLowerCase() + ' call'; }
+    else if (incomingRing && ownsIncoming()) { state = 'incoming'; label = 'Incoming ' + mode.toLowerCase() + ' call'; }
     else if (outgoingRing) { state = 'ringing'; label = mode + ' call ringing'; }
     else if (inProgress) { state = 'connecting'; label = mode + ' call connecting'; }
     const detail = state === 'incoming' ? ' · @' + remoteHandle :
@@ -638,11 +787,7 @@
     btn.dataset.callState = mini.dataset.callState = state;
     btn.textContent = label || '☎ Simo Audio / Video';
     live.textContent = $('simoCallMiniStatus').textContent = status;
-    // The website handles incoming calls. The extension still reports calls it places.
-    const statusEvent = embeddedConnect && incoming && !callAccepted
-      ? {state:'idle', mode:callMode, text:''}
-      : {state, mode:callMode, text:status};
-    window.dispatchEvent(new CustomEvent('simo-connect:call-status', {detail:statusEvent}));
+    window.dispatchEvent(new CustomEvent('simo-connect:call-status', {detail:{state, mode:callMode, text:status}}));
   }
   function updateCallView() {
     const mode = current || calling ? callMode : preferredMode;
@@ -712,6 +857,7 @@
     try {
       const result = await api('profile');
       clearGuestGate();
+      if (myHandle !== (result.handle || '')) releaseIncomingClaim();
       myHandle = result.handle || '';
       const input = $('simoCallHandle');
       if (myHandle || !input.value) input.value = myHandle;
@@ -719,6 +865,7 @@
       updateVideoIdentity();
       say(myHandle ? 'Signed in as @' + myHandle : '');
       if (myHandle) {
+        claimIncoming();
         beginMonitoring();
         loadContacts();
       }
@@ -729,11 +876,13 @@
   }
 
   window.addEventListener('simo-connect:handle-saved', event => {
+    if (myHandle !== event.detail.handle) releaseIncomingClaim();
     myHandle = event.detail.handle;
     $('simoCallHandle').value = myHandle;
     syncHandleGuide();
     updateVideoIdentity();
     say('Your handle is @' + myHandle);
+    claimIncoming();
     beginMonitoring();
     loadContacts();
   });
@@ -742,9 +891,15 @@
     if (myHandle && !panel.hidden && !callSetup.hidden) void loadContacts();
   });
   // Begin checking incoming calls when an authenticated Simo handle is loaded.
+  window.addEventListener('simo-connect:enable-panel-incoming', () => {
+    if (!embeddedConnect || panelIncomingEnabled) return;
+    panelIncomingEnabled = true;
+    claimIncoming();
+  });
   refresh();
   window.addEventListener('simo-connect:end-call', end);
   window.addEventListener('pagehide', () => {
+    releaseIncomingClaim();
     if (current && (!incoming || callAccepted)) {
       void api('signal', {call_id:current, kind:'hangup', data:{}}, true).catch(()=>{});
     }

@@ -21,6 +21,9 @@
       if (event.data?.type === 'simo-connect:request-status') {
         parentReady = true;
         document.body.classList.add('simo-extension-call-banner');
+        if (event.data.incomingInPanel === true) {
+          window.dispatchEvent(new Event('simo-connect:enable-panel-incoming'));
+        }
         sendCallStatus();
       }
       if (!parentReady) return;
