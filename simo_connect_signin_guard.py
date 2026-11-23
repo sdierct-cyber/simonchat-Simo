@@ -43,10 +43,17 @@ def _limited(account, path):
 
 
 def register_simo_connect_signin_guard(app, current_user_email, get_user_by_email, get_db):
+    # Preserve the installed local extension and independently authorize the
+    # Chrome Web Store extension. Only configured, valid Chrome IDs are allowed.
     extension_id = os.getenv('SIMO_CONNECT_EXTENSION_ID', '').strip()
+    store_extension_id = os.getenv('SIMO_CONNECT_WEBSTORE_EXTENSION_ID', '').strip()
+    allowed_extension_ids = {
+        value for value in (extension_id, store_extension_id)
+        if re.fullmatch(r'[a-p]{32}', value)
+    }
 
     def extension_enabled():
-        if re.fullmatch(r'[a-p]{32}', extension_id) is None:
+        if not allowed_extension_ids:
             return False
         local = request.host == _EXTENSION_HOST and request.remote_addr == '127.0.0.1'
         live = request.host == _LIVE_HOST and request.is_secure
@@ -93,11 +100,16 @@ def register_simo_connect_signin_guard(app, current_user_email, get_user_by_emai
     def simo_connect_extension():
         if not extension_enabled() or not app.secret_key:
             abort(404)
+        # Current installed extension keeps using the original default.
+        # Web Store edition passes its own ID in the iframe URL.
+        requested_id = request.args.get('simo_ext_id', extension_id)
+        if requested_id not in allowed_extension_ids:
+            abort(404)
         email = str(current_user_email() or '').strip().lower()
         signed_in = bool(email and get_user_by_email(email))
         response = make_response(render_template(
             'simo_connect_extension.html', view_token=view_token(email) if signed_in else '',
-            extension_origin='chrome-extension://' + extension_id,
+            extension_origin='chrome-extension://' + requested_id,
         ), 200 if signed_in else 401)
         response.headers['Cache-Control'] = 'no-store'
         response.headers['Referrer-Policy'] = 'same-origin'
@@ -105,7 +117,7 @@ def register_simo_connect_signin_guard(app, current_user_email, get_user_by_emai
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
             "img-src 'self' blob: data:; media-src 'self' blob:; object-src 'none'; "
             "base-uri 'none'; form-action 'self'; frame-src 'none'; "
-            f'frame-ancestors chrome-extension://{extension_id}'
+            f'frame-ancestors chrome-extension://{requested_id}'
         )
         return response
 
