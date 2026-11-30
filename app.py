@@ -14330,6 +14330,69 @@ def _simo_website_markup_inventory(html: str):
     return {"sections": inventory.sections, "editables": inventory.editables}
 
 
+def _simo_rc131_pre_review_annotations(html: str) -> str:
+    """Label existing substantive semantic sections only; never synthesize content."""
+    from html.parser import HTMLParser
+    raw = str(html or "")
+    if not raw or "</html>" not in raw.lower():
+        return raw
+    offsets = [0]
+    for match in re.finditer(r"\n", raw):
+        offsets.append(match.end())
+
+    class Regions(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.stack = []
+            self.regions = []
+            self.ignored = 0
+
+        def handle_starttag(self, tag, attrs):
+            if tag in ("script", "style", "template", "noscript"):
+                self.ignored += 1
+            if self.ignored:
+                return
+            attrs = dict(attrs)
+            if tag == "section":
+                line, col = self.getpos()
+                start = offsets[line - 1] + col
+                opening = self.get_starttag_text()
+                self.stack.append(dict(start=start, opening=opening, attrs=attrs,
+                                       nested=bool(self.stack), heading=False, words=[]))
+            if self.stack and tag in ("h1", "h2", "h3"):
+                self.stack[-1]["heading"] = True
+
+        def handle_data(self, data):
+            if self.stack and not self.ignored:
+                self.stack[-1]["words"].extend(re.findall(r"\w+", data))
+
+        def handle_endtag(self, tag):
+            if tag in ("script", "style", "template", "noscript"):
+                self.ignored = max(0, self.ignored - 1)
+                return
+            if not self.ignored and tag == "section" and self.stack:
+                self.regions.append(self.stack.pop())
+
+    parser = Regions()
+    parser.feed(raw)
+    parser.close()
+    edits = []
+    for region in parser.regions:
+        attrs = region["attrs"]
+        if (region["nested"] or "data-simo-section" in attrs or "hidden" in attrs
+                or attrs.get("aria-hidden") == "true" or not region["heading"]
+                or len(region["words"]) < 12):
+            continue
+        name = attrs.get("id") or (attrs.get("class") or "").split(" ")[0]
+        name = re.sub(r"[^a-z0-9_-]+", "-", name.lower()).strip("-")
+        name = name or "section"
+        pos = region["start"] + len(region["opening"]) - 1
+        edits.append((pos, ' data-simo-section="' + name + '"'))
+    for pos, text in sorted(edits, reverse=True):
+        raw = raw[:pos] + text + raw[pos:]
+    return raw
+
+
 def _simo_v71_html_review(html: str, prompt: str, defer_image_quota: bool = False, accept_local_authored: bool = False):
     raw = str(html or "").strip()
     low = raw.lower()
@@ -17001,6 +17064,7 @@ def _simo_canonical_website_generate():
         # before quality review so a harmless old date does not trigger paid repair work.
         first = _simo_v116_refresh_active_years_for_editor_redesign(first)
         first = _simo_v120_rescue_missing_composition(first)
+        first = _simo_rc131_pre_review_annotations(first)
         good, reasons = _simo_v71_html_review(first, prompt, defer_image_quota=True)
         html = first
         attempt = 1
@@ -17016,6 +17080,7 @@ def _simo_canonical_website_generate():
             html = _simo_v106_placeholder_cleanup(html, prompt)
             html = _simo_v116_refresh_active_years_for_editor_redesign(html)
             html = _simo_v120_rescue_missing_composition(html)
+            html = _simo_rc131_pre_review_annotations(html)
             good, reasons = _simo_v71_html_review(html, prompt, defer_image_quota=True)
             attempt = 2
         if not good:
@@ -17024,6 +17089,7 @@ def _simo_canonical_website_generate():
             html = _simo_v106_placeholder_cleanup(html, prompt)
             html = _simo_v116_refresh_active_years_for_editor_redesign(html)
             html = _simo_v120_rescue_missing_composition(html)
+            html = _simo_rc131_pre_review_annotations(html)
             good, reasons = _simo_v71_html_review(html, prompt, defer_image_quota=True)
             attempt = 3
         if not good:
@@ -17050,6 +17116,7 @@ def _simo_canonical_website_generate():
                 model_user_request,
             )
             alt = _simo_v96_visual_enrichment_pass(alt, prompt)
+            alt = _simo_rc131_pre_review_annotations(alt)
             alt_good, _alt_reasons = _simo_v71_html_review(alt, prompt, defer_image_quota=True)
             if alt_good and _simo_v105_structural_similarity(previous_html, alt) < _simo_v105_structural_similarity(previous_html, html):
                 html = alt
@@ -19957,6 +20024,10 @@ register_simo_connect_contacts(app, get_db, current_user_email)
 
 from simo_owner_admin import register_simo_owner_admin
 register_simo_owner_admin(app, get_db, current_user_email)
+
+# SIMO SECURITY RC1: opt-in verified-owner preview only.
+from simo_security import register_simo_security
+register_simo_security(app, lambda: env_bool("SIMO_SECURITY_PREVIEW", False), current_user_email, _simo_is_verified_creator)
 
 if __name__ == "__main__":
     host = os.getenv("HOST", "127.0.0.1")
