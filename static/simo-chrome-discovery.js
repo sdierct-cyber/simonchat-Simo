@@ -1,8 +1,13 @@
+
 (() => {
   'use strict';
-  // Public Chrome entry in Simo's left sidebar, including signed-out visitors.
+
+  const STORE_URL = 'https://chromewebstore.google.com/detail/simo-for-chrome/efkhhpfjffihmjnncgabgnjnjobedjfh';
+
+  // Public Chrome entry, including signed-out visitors.
   const sidebar = document.getElementById('simoSidebarPanel');
   const demo = document.getElementById('simoSidebarDemoOpenRC2');
+
   if (sidebar && !document.getElementById('simoChromeSidebarInstall')) {
     const style = document.createElement('style');
     style.id = 'simoChromeSidebarInstallStyles';
@@ -22,33 +27,41 @@
       #simoChromeSidebarInstall small {display:block;font-size:10px;color:#c4e6fa;margin-top:3px;}
     `;
     document.head.appendChild(style);
+
     const link = document.createElement('a');
     link.id = 'simoChromeSidebarInstall';
-    link.href = '/chrome';
-    link.setAttribute('aria-label', 'Get Simo for Chrome extension information');
-    link.innerHTML = '<span class="simo-chrome-icon" aria-hidden="true">🧩</span><span class="simo-chrome-label"><strong>Get Simo for Chrome</strong><small>Extension setup and availability</small></span>';
+    link.href = STORE_URL;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.setAttribute('aria-label', 'Get Simo for Chrome from the Chrome Web Store');
+    link.innerHTML = '<span class="simo-chrome-icon" aria-hidden="true">🧩</span><span class="simo-chrome-label"><strong>Get Simo for Chrome</strong><small>Install from Chrome Web Store</small></span>';
+
     if (demo && demo.parentElement === sidebar) demo.after(link);
     else sidebar.prepend(link);
   }
 
-  // Preserve existing Settings discovery behavior unchanged.
+  // Preserve existing Settings discovery behavior.
   const settings = document.getElementById('settingsBtn');
   if (!settings) return;
+
   settings.addEventListener('click', () => {
     const theme = document.getElementById('settingsThemeDefault')?.closest('section');
     const existing = document.getElementById('simoChromeSettingsLink');
     const signedIn = Boolean((window.__SIMO_ACCOUNT_CONTEXT__ || window.SIMO_BOOT)?.loggedIn);
+
     if (existing) {
       existing.hidden = !signedIn;
       return;
     }
+
     if (!theme || !signedIn) return;
+
     const link = document.createElement('a');
     link.id = 'simoChromeSettingsLink';
-    link.href = '/chrome';
+    link.href = STORE_URL;
     link.textContent = 'Simo for Chrome';
     link.target = '_blank';
-    link.rel = 'noopener';
+    link.rel = 'noopener noreferrer';
     link.style.color = 'inherit';
     theme.before(link);
   });
