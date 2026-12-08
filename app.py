@@ -19958,6 +19958,11 @@ register_simo_connect_contacts(app, get_db, current_user_email)
 from simo_owner_admin import register_simo_owner_admin
 register_simo_owner_admin(app, get_db, current_user_email)
 
+from simo_security import register_simo_security
+register_simo_security(app, lambda: env_bool("SIMO_SECURITY_PREVIEW", False), current_user_email, _simo_is_verified_creator)
+from simo_security_customer import register_customer_security
+register_customer_security(app, lambda: env_bool("SIMO_SECURITY_CUSTOMER_ENABLED", False), current_user_email, get_user_by_email, lambda: env_bool("SIMO_SECURITY_PREVIEW", False) and _simo_is_verified_creator(current_user_email()))
+
 if __name__ == "__main__":
     host = os.getenv("HOST", "127.0.0.1")
     port = int(os.getenv("PORT", "5000"))

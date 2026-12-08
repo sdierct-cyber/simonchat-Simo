@@ -430,7 +430,8 @@
 
       <nav class="simo-home-nav" aria-label="Simo modes">
         <button type="button" class="simo-nav-item is-home" data-simo-home="1"><span>⌂</span><b>Home</b></button>
-        <button type="button" class="simo-nav-item" data-simo-starter="build"><span>▣</span><b>Build a Website</b></button>
+        {% if simo_security_customer_visible | default(false) %}<a class="simo-nav-item" href="/simo-security"><b>Security Center</b></a>{% endif %}
+<button type="button" class="simo-nav-item" data-simo-starter="build"><span>▣</span><b>Build a Website</b></button>
         <button type="button" class="simo-nav-item" data-simo-starter="business"><span>✧</span><b>Create a Business Idea</b></button>
         <button type="button" class="simo-nav-item" data-simo-starter="design"><span>✎</span><b>Design Something</b></button>
         <button type="button" class="simo-nav-item" data-simo-starter="image"><span>▧</span><b>Analyze an Image</b></button>
