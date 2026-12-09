@@ -8340,7 +8340,7 @@ Do not default to an unrelated generic business type.
                     "Use official pages where possible, and never invent a specific URL, account, "
                     "listing, or claim of live verification."
                 )
-            messages = [{"role": "system", "content": SYSTEM_PROMPT + feature_reference + resource_guidance}]
+            messages = [{"role": "system", "content": SYSTEM_PROMPT + feature_reference + resource_guidance + _simo_model_guidance827()}]
             email = current_user_email()
             memory = simo_personal_memory.load_memory(get_db, email)
             saved_context = simo_personal_memory.memory_for_model(memory)
@@ -19975,6 +19975,11 @@ from simo_security import register_simo_security
 register_simo_security(app, lambda: env_bool("SIMO_SECURITY_PREVIEW", False), current_user_email, _simo_is_verified_creator)
 from simo_security_customer import register_customer_security
 register_customer_security(app, lambda: env_bool("SIMO_SECURITY_CUSTOMER_ENABLED", False), current_user_email, get_user_by_email, lambda: env_bool("SIMO_SECURITY_PREVIEW", False) and _simo_is_verified_creator(current_user_email()))
+from simo_security_registry827 import model_guidance as _simo_model_guidance827
+
+# Family Shield sandbox pilot: default off. Ordinary login and billing routes remain intact.
+from simo_family_guardian_auth821 import register as register_family_cloud823
+register_family_cloud823(app, oauth, get_user_by_email, GOOGLE_CLIENT_ID)
 
 if __name__ == "__main__":
     host = os.getenv("HOST", "127.0.0.1")
