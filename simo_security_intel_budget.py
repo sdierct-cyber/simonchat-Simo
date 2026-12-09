@@ -1,7 +1,7 @@
 """RC18B shared durable attempt accounting. Caller holds BEGIN IMMEDIATE."""
 from datetime import datetime, timezone
-DAILY_CAP = 3
-MONTHLY_CAP = 93
+DAILY_CAP = 96
+MONTHLY_CAP = 2976
 
 def reserve(db, now):
     day = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
