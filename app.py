@@ -5419,6 +5419,11 @@ def simo_is_simo_product_discussion(user_message: str, history) -> bool:
 def simo_full_feature_inventory_reply() -> str:
     """Authoritative list cannot accidentally omit newly listed beta features."""
     rows = [f"{i}. **{title}** — {description}" for i, (title, description) in enumerate(SIMO_PRODUCT_FEATURE_CATALOG, 1)]
+    if env_bool("SIMO_SECURITY_CUSTOMER_ENABLED", False):
+        from simo_security_registry827 import FEATURES, PILOT_LIMITS
+        details = [f"{title}: {state}. {detail}" for title, state, detail in FEATURES.values()]
+        details.extend(PILOT_LIMITS.values())
+        rows.append(f"{len(rows)+1}. **Simo Security Center** — Sign-in required. " + " ".join(details) + " Pilot ceilings are not commercial subscription allowances. Check the Security Center for account-specific status.")
     return (
         "Here is my current feature inventory at **simonchat.ai**. I’m Simo — Your Best Friend AI.\n\n"
         + "\n".join(rows)
