@@ -430,7 +430,7 @@
 
       <nav class="simo-home-nav" aria-label="Simo modes">
         <button type="button" class="simo-nav-item is-home" data-simo-home="1"><span>⌂</span><b>Home</b></button>
-        {% if simo_security_customer_visible | default(false) %}<a class="simo-nav-item" href="/simo-security"><b>Security Center</b></a>{% endif %}
+        {% if simo_security_customer_visible | default(false) %}<a class="simo-nav-item" href="/simo-security"><span aria-hidden="true"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M12 22s8-3.5 8-10V5l-8-3-8 3v7c0 6.5 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></span><b>Security Center</b></a>{% endif %}
 <button type="button" class="simo-nav-item" data-simo-starter="build"><span>▣</span><b>Build a Website</b></button>
         <button type="button" class="simo-nav-item" data-simo-starter="business"><span>✧</span><b>Create a Business Idea</b></button>
         <button type="button" class="simo-nav-item" data-simo-starter="design"><span>✎</span><b>Design Something</b></button>
