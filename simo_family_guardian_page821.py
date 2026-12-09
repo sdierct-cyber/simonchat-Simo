@@ -1,0 +1,59 @@
+"""Server-rendered sandbox guardian UI, no child data or browser history."""
+import hmac
+import secrets
+from simo_family737.simo_family_guardians import GuardianDenied
+from simo_family737.simo_family_atomic import AtomicBudgetDenied
+
+PAGE='''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Simo Family Shield</title><link rel="stylesheet" href="/static/simo-security-customer.css"></head><body><main><header><a href="/simo-security">← Security Center</a><p class="eyebrow">SIMO FAMILY SHIELD</p><h1>Guardian controls</h1><div class="status"><strong>Sandbox development pilot — protection not verified</strong><p>Use only an authorized test browser. These controls are not proof that a child is protected. No child identity or browsing history is collected.</p></div></header>
+{% if message %}<section role="status"><p>{{ message }}</p></section>{% endif %}
+{% if locked %}<section><h2>Guardian authorization required</h2><p>Only an authorized paid sandbox account can request access. Google must supply a verified authentication timestamp less than five minutes old for the same account. If locked, sign out of Google and authenticate again on your own trusted device before requesting access. Sign-in alone does not establish adult status.</p><form method="post" action="/simo-family/reauth821"><input type="hidden" name="csrf" value="{{ reauth_csrf }}"><button type="submit">Verify guardian sign-in</button></form></section>
+{% elif token %}<section><h2>Private one-time enrollment code</h2><p>Expires in five minutes. Copy privately into the approved Family Shield sandbox browser. This does not prove device enforcement.</p><label for="code">Enrollment code</label><input id="code" readonly autocomplete="off" value="{{ token }}"><p><a href="/simo-family-guardian821">Return to guardian controls</a></p></section>
+{% elif not data.family_created %}<section><h2>Create your family</h2><p>Only an adult guardian may enroll devices they are authorized to manage. The sandbox uses domain restrictions and does not offer operating-system enforcement.</p><form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="create"><label><input type="checkbox" name="adult" value="yes" required> I am an adult guardian authorized to manage these test devices.</label><button type="submit">Create family</button></form></section>
+{% else %}<section><h2>Website restrictions</h2><p>Policy revision {{data.policy.revision}}. Policy delivery and browser enforcement are different.</p><form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="save"><input type="hidden" name="revision" value="{{data.policy.revision}}"><label for="domains">Restricted domains, one per line</label><textarea id="domains" name="domains" rows="6" maxlength="16000">{{ data.policy.domains|join('\\n') }}</textarea><button type="submit">Save policy</button></form></section>
+<section><h2>Device enrollment</h2><form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><button name="action" value="issue" type="submit">Create private enrollment code</button><button name="action" value="cancel" type="submit" class="secondary">Cancel unused codes</button></form></section>
+<section><h2>Registered devices ({{data.devices|length}})</h2>{% for d in data.devices %}<p>Device {{d.device_id}} — credential: {{d.credential}}; connectivity: {{d.connectivity}}; policy: {{d.policy}}. Enforcement not verified.</p><form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="device_id" value="{{d.device_id}}"><button name="action" value="revoke" type="submit" class="secondary">Revoke device</button></form>{% else %}<p>No registered device.</p>{% endfor %}</section>{% endif %}
+<footer>Guardian authorization expires after five minutes. Revoking a credential stops future server access; existing cached browser rules may remain. No real charges in this pilot.</footer></main></body></html>'''
+
+FIELDS={'create':{'adult'},'save':{'revision','domains'},'issue':set(),'cancel':set(),'revoke':{'device_id'}}
+
+def parse_action(form,expected):
+    if not isinstance(expected,str) or not expected or any(len(form.getlist(k))!=1 for k in form): raise GuardianDenied('Invalid form.')
+    supplied=form.get('csrf','')
+    if not supplied.isascii() or not hmac.compare_digest(expected,supplied):raise GuardianDenied('Invalid form.')
+    action=form.get('action')
+    if action not in FIELDS or set(form)!=FIELDS[action]|{'csrf','action'}:raise ValueError('Invalid fields.')
+    if action=='create':data={'adult_attestation':form['adult']=='yes'}
+    elif action=='save':data={'revision':int(form['revision']),'domains':form['domains']}
+    elif action=='revoke':data={'device_id':form['device_id']}
+    else:data={}
+    return action,data
+
+def register_page(app,enabled,factory,auth):
+    from flask import request,session,abort,make_response,render_template_string,redirect
+    def page(status=200,**kwargs):
+        if kwargs.get("locked"):
+            kwargs["reauth_csrf"]=session.setdefault("family823_reauth_csrf",secrets.token_urlsafe(32))
+        r=make_response(render_template_string(PAGE,**kwargs),status)
+        r.headers.update({'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
+        return r
+    @app.route('/simo-family-guardian821',methods=['GET','POST'])
+    def guardian_page821():
+        if not enabled():abort(404)
+        if request.host!='simonchat.ai':abort(403)
+        try:email,identity=auth.resolve(session)
+        except Exception:return page(403,locked=True)
+        csrf=session.setdefault('family820_csrf',secrets.token_urlsafe(32))
+        try:
+            service=factory()
+            if request.method=='POST':
+                if request.headers.get('Origin')!='https://simonchat.ai' or request.mimetype!='application/x-www-form-urlencoded' or not 0<(request.content_length or 0)<=32768:abort(403)
+                action,data=parse_action(request.form,csrf)
+                result=service.guardian_action(email,identity,action,data)
+                if action=='issue':return page(token=result['pairing_token'])
+                return redirect('/simo-family-guardian821',code=303)
+            return page(data=service.guardian_action(email,identity,'view',{}),csrf=csrf)
+        except GuardianDenied:return page(403,locked=True)
+        except AtomicBudgetDenied:return page(429,locked=True,message='Request limit reached. Try later.')
+        except ValueError:return page(400,locked=True,message='Invalid request or changed policy. Return and reload.')
+        except Exception:return page(503,locked=True,message='Guardian service unavailable.')
+    return guardian_page821

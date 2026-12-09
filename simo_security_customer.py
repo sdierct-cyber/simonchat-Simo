@@ -39,6 +39,8 @@ def register_customer_security(app, enabled, current_email, get_user, owner_prev
 
     auto_page_context=register_auto(app,allowed,current_email,get_user)
     billing_context=register_billing(app,current_email,get_user)
+    from simo_identity_status838 import register_identity_status
+    identity_context=register_identity_status(app,allowed,current_email,get_user)
 
     @app.context_processor
     def customer_security_navigation():
@@ -47,7 +49,9 @@ def register_customer_security(app, enabled, current_email, get_user, owner_prev
     @app.get('/simo-security')
     def simo_security_customer():
         if not allowed(): abort(404)
-        response=make_response(render_template('simo_security_customer.html', local_family=(request.host=='127.0.0.1:5000' and request.remote_addr=='127.0.0.1' and os.environ.get('SIMO_FAMILY737_LOCAL')=='true' and not any(k in request.headers for k in ('Forwarded','X-Forwarded-For','X-Forwarded-Host','X-Forwarded-Proto'))), **auto_page_context(), **billing_context()))
+        from simo_security_registry827 import snapshot
+        auto=auto_page_context(); billing=billing_context(); identity=identity_context()
+        response=make_response(render_template('simo_security_customer.html', local_family=(request.host=='127.0.0.1:5000' and request.remote_addr=='127.0.0.1' and os.environ.get('SIMO_FAMILY737_LOCAL')=='true' and not any(k in request.headers for k in ('Forwarded','X-Forwarded-For','X-Forwarded-Host','X-Forwarded-Proto'))), **auto, **billing, suite827=snapshot(auto,billing,identity), identity838=identity))
         response.headers.update({'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; frame-src chrome-extension:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"})
         return response
 
@@ -62,9 +66,16 @@ def register_customer_security(app, enabled, current_email, get_user, owner_prev
         if any(str(data.get(k) or '').strip().lower() not in ('','chat') for k in ('simo_mode','lane','mode')):
             return original(*args, **kwargs)
         topic=classify(data.get('message'))
-        if topic not in ANSWERS or not allowed() or owner_preview():
+        from simo_security_registry827 import classify_limits
+        topic=topic or classify_limits(data.get('message'))
+        if (topic not in ANSWERS and topic!='limits') or not allowed() or owner_preview():
             return original(*args, **kwargs)
-        response=jsonify({'ok':True,'reply':ANSWERS[topic]+'\n\nOpen Security Center: /simo-security'})
+        from simo_security_registry827 import answer
+        try:
+            unified = answer(topic, auto_page_context(), billing_context(), identity_context() if topic in ('identity','status','overview') else None)
+        except Exception:
+            unified = answer(topic, {}, {})
+        response=jsonify({'ok':True,'reply':(unified or ANSWERS.get(topic, 'Device allowances are not verified.'))+'\n\nOpen Security Center: /simo-security'})
         response.headers['Cache-Control']='no-store'
         return response
     app.view_functions['api_chat']=chat
