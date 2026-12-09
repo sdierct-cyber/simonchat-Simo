@@ -4,6 +4,7 @@ from functools import wraps
 from flask import abort, jsonify, make_response, render_template, request
 from simo_security_capabilities import classify
 from simo_security_customer_auto import register_auto
+from simo_security_billing816 import register_billing
 
 ANSWERS = {
     'overview': 'Simo Security offers manual, browser-local link and scam-message warning checks and QR image decoding. Optional browser threat-list warnings can be paired from the Security Center when the customer service is enabled. Provider confirmation is optional and budget-limited. Only confirmed exact-root repeat navigation rules may be installed; first-visit blocking is not supplied.',
@@ -37,6 +38,7 @@ def register_customer_security(app, enabled, current_email, get_user, owner_prev
             return False
 
     auto_page_context=register_auto(app,allowed,current_email,get_user)
+    billing_context=register_billing(app,current_email,get_user)
 
     @app.context_processor
     def customer_security_navigation():
@@ -45,7 +47,7 @@ def register_customer_security(app, enabled, current_email, get_user, owner_prev
     @app.get('/simo-security')
     def simo_security_customer():
         if not allowed(): abort(404)
-        response=make_response(render_template('simo_security_customer.html', local_family=(request.host=='127.0.0.1:5000' and request.remote_addr=='127.0.0.1' and os.environ.get('SIMO_FAMILY737_LOCAL')=='true' and not any(k in request.headers for k in ('Forwarded','X-Forwarded-For','X-Forwarded-Host','X-Forwarded-Proto'))), **auto_page_context()))
+        response=make_response(render_template('simo_security_customer.html', local_family=(request.host=='127.0.0.1:5000' and request.remote_addr=='127.0.0.1' and os.environ.get('SIMO_FAMILY737_LOCAL')=='true' and not any(k in request.headers for k in ('Forwarded','X-Forwarded-For','X-Forwarded-Host','X-Forwarded-Proto'))), **auto_page_context(), **billing_context()))
         response.headers.update({'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; frame-src chrome-extension:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"})
         return response
 

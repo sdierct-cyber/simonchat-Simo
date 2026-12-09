@@ -6894,6 +6894,19 @@ def normalize_stripe_obj_value(obj, key: str, default=""):
     return getattr(obj, key, default)
 
 
+def _simo816_is_ai_subscription(sub):
+    # A Security Plus subscription must never grant AI credits or Pro access.
+    # Only the configured AI subscription prices are eligible for legacy recovery.
+    allowed = {str(os.getenv(n) or '').strip() for n in (
+        'STRIPE_PRICE_ID', 'STRIPE_PRICE_PRO_MONTHLY_ID', 'STRIPE_PRICE_PRO_ANNUAL_ID',
+        'STRIPE_PRICE_TEAM_MONTHLY_ID', 'STRIPE_PRICE_TEAM_ANNUAL_ID')}
+    allowed.discard('')
+    items = normalize_stripe_obj_value(sub, 'items', None)
+    data = normalize_stripe_obj_value(items, 'data', []) or []
+    ids = [str(normalize_stripe_obj_value(normalize_stripe_obj_value(item, 'price', None), 'id', '') or '') for item in data]
+    return bool(ids and all(pid in allowed for pid in ids))
+
+
 def find_active_subscription_for_email(email: str):
     email = str(email or "").strip().lower()
     if not email or not STRIPE_SECRET_KEY:
@@ -6914,7 +6927,7 @@ def find_active_subscription_for_email(email: str):
 
         for sub in sub_items:
             status = str(normalize_stripe_obj_value(sub, "status", "") or "").strip().lower()
-            if stripe_subscription_is_pro(status):
+            if stripe_subscription_is_pro(status) and _simo816_is_ai_subscription(sub):
                 return {
                     "customer_id": customer_id,
                     "subscription_id": str(normalize_stripe_obj_value(sub, "id", "") or "").strip(),
@@ -6967,7 +6980,7 @@ def sync_user_pro_from_stripe(email: str):
             try:
                 sub = stripe.Subscription.retrieve(subscription_id)
                 status = str(normalize_stripe_obj_value(sub, "status", "") or "").strip().lower()
-                if stripe_subscription_is_pro(status):
+                if stripe_subscription_is_pro(status) and _simo816_is_ai_subscription(sub):
                     set_user_subscription_state(
                         email=email,
                         customer_id=customer_id or str(normalize_stripe_obj_value(sub, "customer", "") or "").strip(),

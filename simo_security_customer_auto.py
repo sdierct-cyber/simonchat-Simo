@@ -3,6 +3,7 @@ import hashlib, hmac, os, re, secrets, sqlite3, time
 from contextlib import closing, contextmanager
 from pathlib import Path
 from simo_security_customer_confirm import confirm, enabled as confirmation_enabled
+from simo_security_billing816 import entitled
 
 TOKEN=re.compile(r'simo781_[A-Za-z0-9_-]{43}\Z')
 HEX=re.compile(r'[0-9a-f]{64}\Z')
@@ -109,7 +110,9 @@ def register_auto(app,allowed,current_email,get_user):
 
     def pilot_user(email):
         owner=os.getenv('SIMO_OWNER_EMAIL','').strip().lower()
-        return get_user(email) if owner and email==owner else None
+        if owner and email==owner: return get_user(email)
+        user=get_user(email)
+        return user if entitled(email,user) else None
 
     def account():
         if not allowed() or not enabled(): raise Denied()
