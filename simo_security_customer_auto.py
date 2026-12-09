@@ -10,6 +10,7 @@ TTL=7*86400
 KINDS=('MALWARE','SOCIAL_ENGINEERING','UNWANTED_SOFTWARE')
 ORIGINS={'http://127.0.0.1:5000','https://simonchat.ai'}
 APP_ID=781031
+
 class Denied(Exception): pass
 class Limited(Exception): pass
 
@@ -36,7 +37,8 @@ def ledger_db(path,create=False):
                 db.execute('CREATE TABLE quota (scope TEXT NOT NULL, bucket INTEGER NOT NULL, total INTEGER NOT NULL, PRIMARY KEY(scope,bucket))')
             yield db
 
-def token_hash(token): return hashlib.sha256(token.encode('ascii')).hexdigest()
+def token_hash(token):
+    return hashlib.sha256(token.encode('ascii')).hexdigest()
 
 def reserve(db,uid,now,issue=False):
     # Separate quotas for pairing/status/checks, shared atomically across processes.
@@ -94,50 +96,87 @@ def reputation(path,digest=None,path_hashes=(),now=None):
 
 def register_auto(app,allowed,current_email,get_user):
     from flask import jsonify,request,session
-    def enabled(): return os.environ.get('SIMO_SECURITY_CUSTOMER_AUTO_ENABLED','').lower()=='true'
+
+    def enabled():
+        return os.environ.get('SIMO_SECURITY_CUSTOMER_AUTO_ENABLED','').lower()=='true'
+
     def reply(data,status=200):
-        r=jsonify(data);r.status_code=status;r.headers['Cache-Control']='no-store';r.headers['X-Content-Type-Options']='nosniff';return r
+        r=jsonify(data)
+        r.status_code=status
+        r.headers['Cache-Control']='no-store'
+        r.headers['X-Content-Type-Options']='nosniff'
+        return r
+
+    def pilot_user(email):
+        owner=os.getenv('SIMO_OWNER_EMAIL','').strip().lower()
+        return get_user(email) if owner and email==owner else None
+
     def account():
         if not allowed() or not enabled(): raise Denied()
-        email=current_email(); user=get_user(email); uid=user['id'] if user is not None else None
+        email=current_email()
+        user=pilot_user(email) if session.get('verified_google_sub') else None
+        uid=user['id'] if user is not None else None
         if type(uid) is not int or uid<1:raise Denied()
         return email,uid
+
     def csrf():
-        if request.headers.get('Origin') not in ORIGINS or request.headers.get('Origin').split('://',1)[1]!=request.host or not hmac.compare_digest(session.get('simo_auto781_csrf','!'),request.headers.get('X-Simo-Auto-CSRF','')):raise Denied()
+        origin=request.headers.get('Origin','')
+        expected=session.get('simo_auto781_csrf')
+        supplied=request.headers.get('X-Simo-Auto-CSRF','')
+        if origin not in ORIGINS or origin.split('://',1)[1]!=request.host or not isinstance(expected,str) or not expected or not supplied.isascii() or not hmac.compare_digest(expected,supplied):raise Denied()
+
     # Render a per-session CSRF token only on the signed-in security page.
     def page_context():
         if not enabled():return {'auto781_enabled':False}
         try:
-            account(); paths()
-        except Exception:return {'auto781_enabled':False}
-        if 'simo_auto781_csrf' not in session:session['simo_auto781_csrf']=secrets.token_urlsafe(32)
+            account()
+            paths()
+        except Exception:
+            return {'auto781_enabled':False}
+        if 'simo_auto781_csrf' not in session:
+            session['simo_auto781_csrf']=secrets.token_urlsafe(32)
         return {'auto781_enabled':True,'auto781_csrf':session['simo_auto781_csrf']}
+
     @app.post('/api/simo-security/customer-auto/pair')
     def simo_auto_pair():
         try:
-            email,uid=account();csrf();intel,ledger=paths();reputation(intel)
+            email,uid=account()
+            csrf()
+            intel,ledger=paths()
+            reputation(intel)
             return reply({'token':issue(ledger,email,uid,int(time.time())),'expires_in':TTL})
         except Denied:return reply({'state':'unavailable'},403)
         except Limited:return reply({'state':'rate_limited'},429)
         except Exception:return reply({'state':'unavailable'},503)
+
     @app.post('/api/simo-security/customer-auto/revoke')
     def simo_auto_revoke():
         try:
-            email,uid=account();csrf();_,ledger=paths();revoke(ledger,email,uid);return reply({'state':'revoked'})
+            email,uid=account()
+            csrf()
+            _,ledger=paths()
+            revoke(ledger,email,uid)
+            return reply({'state':'revoked'})
         except Denied:return reply({'state':'unavailable'},403)
         except Exception:return reply({'state':'unavailable'},503)
+
     def device():
         if not enabled():raise Denied()
         # The customer flag is separate from the session-dependent allowed() callback.
         if os.environ.get('SIMO_SECURITY_CUSTOMER_ENABLED','').lower()!='true':raise Denied()
-        intel,ledger=paths();auth=request.headers.get('Authorization','');token=auth[7:] if auth.startswith('Bearer ') else ''
-        authorize(ledger,token,get_user,int(time.time()));return intel
+        intel,ledger=paths()
+        auth=request.headers.get('Authorization','')
+        token=auth[7:] if auth.startswith('Bearer ') else ''
+        authorize(ledger,token,pilot_user,int(time.time()))
+        return intel
+
     @app.get('/api/simo-security/customer-auto/status')
     def simo_auto_status():
         try:return reply(reputation(device()))
         except Denied:return reply({'state':'unavailable'},403)
         except Limited:return reply({'state':'rate_limited'},429)
         except Exception:return reply({'state':'unavailable'},503)
+
     @app.post('/api/simo-security/customer-auto/check')
     def simo_auto_check():
         try:
@@ -148,4 +187,5 @@ def register_auto(app,allowed,current_email,get_user):
         except Denied:return reply({'state':'unavailable'},403)
         except Limited:return reply({'state':'rate_limited'},429)
         except Exception:return reply({'state':'unavailable'},503)
+
     return page_context
