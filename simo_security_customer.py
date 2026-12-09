@@ -1,5 +1,6 @@
 """Opt-in authenticated customer advisory center. Owner preview stays separate."""
 import os
+import re
 from functools import wraps
 from flask import abort, jsonify, make_response, render_template, request
 from simo_security_capabilities import classify
@@ -27,6 +28,43 @@ ANSWERS = {
     'alerts': 'Owner service alerts are separate and private. The optional browser service can show a warning badge after a possible threat-list match. It does not guarantee prevention.',
     'health': 'Owner provider health is private; optional provider confirmation uses the existing shared request caps and is off by default.',
 }
+
+# Customer capability questions use the shared registry, including for the owner.
+# Keep provider/owner diagnostics in the existing preview handler.
+PRODUCT_TOPICS = frozenset(('overview','status','limits','browser','family','identity','vpn','antivirus','vpn_antivirus'))
+
+
+def security_topics(message):
+    """Recognize explicit product questions, including coordinated questions.
+
+    Do not route creative requests or arbitrary security-related text here.
+    A device-count follow-up is accepted only with an explicit product anchor.
+    """
+    from simo_security_registry827 import classify_limits
+    if not isinstance(message, str) or len(message)>360:
+        return ()
+    text=' '.join(message.lower().strip().split()).rstrip('?.!').strip()
+    text=re.sub(r'^(?:simo[, ]+)?(?:please\s+)?', '', text)
+    topic=classify(text) or classify_limits(text)
+    if topic:
+        return (topic,)
+    # First clause must be a recognized Simo product/security question.
+    # Split only at a question boundary, not at arbitrary uses of 'and'.
+    clauses=re.split(r'\s*(?:[?;]\s*|,?\s+and\s+)(?=(?:what|which|how|can|does|do|is|are)\b)',text)
+    topics=[]
+    for i,clause in enumerate(clauses):
+        clause=clause.strip(' ?.!,')
+        t=classify(clause) or classify_limits(clause)
+        if not t and re.fullmatch(r'(?:what|which) (?:security|protection) (?:features|services|tools|capabilities) (?:does simo(?: security(?: suite| plus)?)? (?:currently )?(?:offer|have|provide|support)|are (?:currently )?available (?:in|with|on) simo(?: security(?: suite| plus)?)?)(?: right now| today)?',clause):
+            t='overview'
+        if not t and (i>0 and topics and topics[0] in PRODUCT_TOPICS) and re.fullmatch(r'how many (?:devices|computers|browsers) (?:can (?:i|we) (?:protect|connect|use|enroll)|are (?:covered|included|supported))',clause):
+            t='limits'
+        if not t:
+            return ()
+        if t not in topics:
+            topics.append(t)
+    return tuple(topics)
+
 
 def register_customer_security(app, enabled, current_email, get_user, owner_preview):
     def allowed():
@@ -65,17 +103,19 @@ def register_customer_security(app, enabled, current_email, get_user, owner_prev
             return original(*args, **kwargs)
         if any(str(data.get(k) or '').strip().lower() not in ('','chat') for k in ('simo_mode','lane','mode')):
             return original(*args, **kwargs)
-        topic=classify(data.get('message'))
-        from simo_security_registry827 import classify_limits
-        topic=topic or classify_limits(data.get('message'))
-        if (topic not in ANSWERS and topic!='limits') or not allowed() or owner_preview():
+        topics=security_topics(data.get('message'))
+        if not topics or any(t not in ANSWERS and t!='limits' for t in topics) or not allowed():
+            return original(*args, **kwargs)
+        if owner_preview() and any(t not in PRODUCT_TOPICS for t in topics):
             return original(*args, **kwargs)
         from simo_security_registry827 import answer
         try:
-            unified = answer(topic, auto_page_context(), billing_context(), identity_context() if topic in ('identity','status','overview') else None)
+            auto=auto_page_context(); billing=billing_context()
+            identity=identity_context() if any(t in ('identity','status','overview') for t in topics) else None
         except Exception:
-            unified = answer(topic, {}, {})
-        response=jsonify({'ok':True,'reply':(unified or ANSWERS.get(topic, 'Device allowances are not verified.'))+'\n\nOpen Security Center: /simo-security'})
+            auto={}; billing={}; identity=None
+        parts=[answer(t,auto,billing,identity) or ANSWERS.get(t, 'Device allowances are not verified.') for t in topics]
+        response=jsonify({'ok':True,'reply':'\n\n'.join(parts)+'\n\nOpen Security Center: /simo-security'})
         response.headers['Cache-Control']='no-store'
         return response
     app.view_functions['api_chat']=chat
