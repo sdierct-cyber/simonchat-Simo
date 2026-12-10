@@ -41,7 +41,7 @@ def authorize(feature, enrollment, lookup, approved_features, *, now=None):
         user=lookup(email)
         if user is None or type(user['id']) is not int or user['id']!=uid or user['google_sub']!=subject or billing.owner(email):
             raise Denied()
-        mode,_,_,prices,path,_=billing.config()
+        mode,_,_,prices,path,_=billing.config(allow_closed_live=True)
         if mode!='live' or not path.is_file():raise Denied()
         with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=2)) as db:
             db.row_factory=sqlite3.Row
