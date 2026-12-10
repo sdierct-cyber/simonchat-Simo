@@ -14,12 +14,12 @@ def flag(name): return os.getenv(name,'').lower()=='true'
 def value(o,k,default=None):
     return o.get(k,default) if hasattr(o,'get') else getattr(o,k,default)
 
-def config():
+def config(*, allow_closed_live=False):
     if not flag('SIMO_SECURITY_BILLING_ENABLED'): raise Unavailable()
     mode=os.getenv('SIMO_SECURITY_BILLING_MODE','sandbox')
     if mode not in ('sandbox','live'): raise Unavailable()
     live=mode=='live'
-    if live and not flag('SIMO_SECURITY_BILLING_PUBLIC_ENABLED'): raise Unavailable()
+    if live and not allow_closed_live and not flag('SIMO_SECURITY_BILLING_PUBLIC_ENABLED'): raise Unavailable()
     key=os.getenv('SIMO_SECURITY_BILLING_STRIPE_KEY','').strip()
     secret=os.getenv('SIMO_SECURITY_BILLING_WEBHOOK_SECRET','').strip()
     if not key.startswith(('sk_live_','rk_live_') if live else ('sk_test_','rk_test_')) or not secret.startswith('whsec_'): raise Unavailable()
@@ -40,6 +40,13 @@ def owner(email):
 def permitted(email,mode):
     return mode=='live' or email in {v.strip().lower() for v in os.getenv('SIMO_SECURITY_BILLING_SANDBOX_EMAILS','').split(',') if v.strip()}
 
+def checkout_permitted(email,mode):
+    """Sales pause must not interrupt existing paid access or webhook processing."""
+    if mode=='sandbox': return permitted(email,mode)
+    if mode!='live': return False
+    if flag('SIMO_SECURITY_BILLING_PUBLIC_ENABLED'): return True
+    return flag('SIMO_SECURITY_BILLING_LIVE_PILOT_ENABLED') and email in {v.strip().lower() for v in os.getenv('SIMO_SECURITY_BILLING_LIVE_PILOT_EMAILS','').split(',') if v.strip()}
+
 @contextmanager
 def dbopen(path,create=False):
     if not create and not path.is_file(): raise Unavailable()
@@ -58,7 +65,7 @@ def entitled(email,user,now=None):
     try:
         if user is None: return False
         if owner(email): return True
-        mode,_,_,_,path,_=config()
+        mode,_,_,_,path,_=config(allow_closed_live=True)
         if not permitted(email,mode): return False
         if not path.is_file(): return False
         with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=2)) as db:
@@ -98,7 +105,7 @@ def register_billing(app,current_email,get_user):
     def account():
         email=current_email();user=get_user(email) if email and session.get('verified_google_sub') else None
         if user is None or type(user['id']) is not int or user['id']<1 or owner(email): raise Unavailable()
-        cfg=config()
+        cfg=config(allow_closed_live=True)
         if not permitted(email,cfg[0]): raise Unavailable()
         return email,user['id'],cfg
     def csrf(base):
@@ -113,12 +120,15 @@ def register_billing(app,current_email,get_user):
             row=None
             if cfg[4].is_file():
                 with dbopen(cfg[4]) as db:row=db.execute('SELECT * FROM accounts WHERE uid=? AND email=?',(uid,email)).fetchone()
-            return {'billing816_enabled':True,'billing816_sandbox':cfg[0]=='sandbox','billing816_csrf':session['simo_billing816_csrf'],'billing816_active':bool(row and row['status']=='active' and row['paid_until']>int(time.time())),'billing816_manage':bool(row and row['customer'] and row['subscription'])}
+            can_checkout=checkout_permitted(email,cfg[0])
+            if not can_checkout and not (row and row['customer'] and row['subscription']):return {'billing816_enabled':False}
+            return {'billing816_enabled':True,'billing816_checkout':can_checkout,'billing816_sandbox':cfg[0]=='sandbox','billing816_csrf':session['simo_billing816_csrf'],'billing816_active':bool(row and row['status']=='active' and row['paid_until']>int(time.time())),'billing816_manage':bool(row and row['customer'] and row['subscription'])}
         except Exception:return {'billing816_enabled':False}
     @app.post('/api/simo-security/billing/checkout')
     def checkout816():
         try:
             email,uid,(mode,key,_,prices,path,base)=account();csrf(base)
+            if not checkout_permitted(email,mode):return reply({'error':'New Security Plus subscriptions are not available.'},403)
             if not request.is_json or not request.content_length or request.content_length>128: return reply({'error':'Invalid request'},400)
             data=request.get_json(silent=True)
             if not isinstance(data,dict) or set(data)!={'plan'} or data['plan'] not in ('monthly','annual'):return reply({'error':'Invalid plan'},400)
@@ -171,7 +181,7 @@ def register_billing(app,current_email,get_user):
         except Exception:return reply({'error':'Subscription management unavailable.'},503)
     @app.post('/api/simo-security/billing/webhook')
     def webhook816():
-        try:mode,key,secret,prices,path,_=config()
+        try:mode,key,secret,prices,path,_=config(allow_closed_live=True)
         except Exception:return reply({'error':'Unavailable'},503)
         if request.content_length is None or not 0<request.content_length<=262144:return reply({'error':'Invalid event'},400)
         try:event=stripe.Webhook.construct_event(request.get_data(cache=False),request.headers.get('Stripe-Signature',''),secret)
