@@ -20,3 +20,15 @@
  observe('monitor-notices',()=>{const n=by('monitor-notices'),text=n.textContent.trim();if(n.dataset.state!=='caution'||!text||text==='No current notice data.'){ownerLast='';return;}if(text===ownerLast)return;ownerLast=text;last='';notice('owner:'+text,'Security service attention',text.split('\n')[0],'warning');});
  for(const [source,actions] of watchers){const observer=new MutationObserver(()=>actions.forEach(fn=>fn()));observer.observe(source,{attributes:true,attributeFilter:['data-state'],childList:true,characterData:true,subtree:true});}
 })();
+
+;(()=>{
+ const quick=document.getElementById('simo-u-quick'), line=document.getElementById('simo-u-contact');
+ const ownerNotice=document.querySelector('[data-simo-copy="monitor-notices"]');
+ const localNotice=document.querySelector('[data-simo-copy="security-attention-title"]');
+ for(const n of [ownerNotice,localNotice]){if(!n)continue;const update=()=>{const panel=n.closest('.simo-u-notice');if(!panel)return;panel.dataset.tone=n.dataset.tone==='warning'?'warning':n.textContent.trim()==='No active notices from recorded evidence.'?'success':'neutral';};update();new MutationObserver(update).observe(n,{childList:true,subtree:true,attributes:true,attributeFilter:['data-tone']});}
+ if(!quick&&!line)return;
+ const state=quick?.querySelector('.simo-u-quick-state'), note=quick?.querySelector('.simo-u-menu p');
+ function paint(code,stamp){const messages={recent_contact:'Account browser service contacted recently. This device is not verified.',contact_lists_unverified:'Account browser contact recorded; list freshness unverified.',paired_unverified:'Browser paired; no recent successful service contact.',unpaired:'No current paired browser.',unavailable:'Browser service status unavailable.'};const msg=messages[code]||messages.unavailable;if(line)line.textContent=msg+(Number.isSafeInteger(stamp)&&stamp>0?' Last contact: '+new Date(stamp*1000).toLocaleString():'');if(state)state.textContent=code==='recent_contact'?'Account contact':code==='paired_unverified'?'Pairing only':code==='contact_lists_unverified'?'Attention':'Unverified';if(note)note.textContent=msg;if(quick)quick.dataset.contact=code==='recent_contact'?'recent':code==='contact_lists_unverified'?'warning':'unknown';}
+ let running=false;async function refresh(){if(running||document.hidden)return;running=true;try{const r=await fetch('/api/simo-security/customer-auto/account-status',{credentials:'same-origin',cache:'no-store',redirect:'error',headers:{'Accept':'application/json'}});if(!r.ok)throw Error();const d=await r.json();if(d.device_protection_verified!==false)throw Error();paint(d.state,d.last_contact);}catch{paint('unavailable');}finally{running=false;}}
+ refresh();setInterval(refresh,60000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
+})();
