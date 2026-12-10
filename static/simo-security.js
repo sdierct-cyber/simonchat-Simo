@@ -277,11 +277,13 @@ if (typeof document !== 'undefined') {
         node.textContent = label+': '+(states[item.state]||'Evidence unavailable')+stamp+(counts.length?' | '+counts.join(', '):'')+' | Device protection not verified.';
       }
       const intel = data.intel || {};
-      ownerState('intel-status',intel.configuration==='disabled'?'idle':'caution');
+      const intelRows=intel.lists||{}, workerRecent=intel.worker_health?.state==='recent';
+      const listsCurrent=intel.database==='available' && ['MALWARE','SOCIAL_ENGINEERING','UNWANTED_SOFTWARE'].every(k=>intelRows[k]?.state==='not_due'&&intelRows[k]?.review_required===false);
+      ownerState('intel-status',intel.configuration==='disabled'?'idle':intel.configuration==='configured'&&listsCurrent&&workerRecent&&Array.isArray(intel.warnings)&&!intel.warnings.length?'success':'caution');
       ownerState('intel-warnings',Array.isArray(intel.warnings)&&!intel.warnings.length?'idle':'caution');
       const intelText = (id, value) => { document.getElementById('intel-'+id).textContent = value; };
       const stamp = t => Number.isFinite(t) && Math.abs(t) < 8640000000000 ? new Date(t*1000).toISOString() : 'Not recorded';
-      intelText('status', ({disabled:'Automated updates disabled.',missing_key:'Provider credential missing.',configured:'Updates configured; scheduler operation not verified.'})[intel.configuration] || 'Intelligence status unavailable.');
+      intelText('status', intel.configuration==='configured' ? (listsCurrent?'Threat lists current. ':'Threat list freshness not established. ')+(workerRecent?'Recent worker heartbeat recorded.':'Worker heartbeat not verified.') : ({disabled:'Automated updates disabled.',missing_key:'Provider credential missing.'})[intel.configuration] || 'Intelligence status unavailable.');
       intelText('budget', Number.isSafeInteger(intel.daily) ? `Update reservations (UTC): ${intel.daily} / ${intel.daily_limit} today; ${intel.monthly} / ${intel.monthly_limit} this month.` : 'Update allowance unavailable.');
       intelText('lists', Object.entries(intel.lists || {}).map(([kind, row]) => `${kind}: ${row.state}${row.review_required ? ' | Owner review required' : ''}\nLast update: ${stamp(row.last_update_utc_epoch)}\nNext eligible: ${stamp(row.next_eligible_utc_epoch)}`).join('\n\n') || 'No verified list data available.');
       intelText('warnings', Array.isArray(intel.warnings) ? intel.warnings.join('\n') : 'Warning status unavailable.');
