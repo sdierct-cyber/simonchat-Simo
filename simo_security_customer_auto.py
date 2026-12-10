@@ -173,9 +173,30 @@ def register_auto(app,allowed,current_email,get_user):
         authorize(ledger,token,pilot_user,int(time.time()))
         return intel
 
+    def record_contact(result):
+        # Optional evidence: never suppress an actual protection response.
+        try:
+            from simo_security_browser_contact import record
+            _,ledger=paths()
+            token=request.headers.get('Authorization','')[7:]
+            record(ledger,token,int(time.time()),result.get('lists_current') is True)
+        except Exception:
+            pass
+        return result
+
+    @app.get('/api/simo-security/customer-auto/account-status')
+    def simo_auto_account_status():
+        try:
+            email,uid=account()
+            from simo_security_browser_contact import status
+            _,ledger=paths()
+            return reply(status(ledger,email,uid,int(time.time())))
+        except Denied:return reply({'state':'unavailable','device_protection_verified':False},403)
+        except Exception:return reply({'state':'unavailable','device_protection_verified':False},503)
+
     @app.get('/api/simo-security/customer-auto/status')
     def simo_auto_status():
-        try:return reply(reputation(device()))
+        try:return reply(record_contact(reputation(device())))
         except Denied:return reply({'state':'unavailable'},403)
         except Limited:return reply({'state':'rate_limited'},429)
         except Exception:return reply({'state':'unavailable'},503)
@@ -186,7 +207,7 @@ def register_auto(app,allowed,current_email,get_user):
             if not request.is_json or request.content_length is None or not 0<request.content_length<=512:return reply({'state':'invalid'},400)
             d=request.get_json(silent=True)
             if type(d) is not dict or set(d) not in ({'hash'},{'hash','path_hashes'}) or not isinstance(d.get('hash'),str) or not HEX.fullmatch(d['hash']) or type(d.get('path_hashes',[])) is not list or len(d.get('path_hashes',[]))>5 or any(not isinstance(x,str) or not HEX.fullmatch(x) for x in d.get('path_hashes',[])):return reply({'state':'invalid'},400)
-            return reply(reputation(device(),d['hash'],d.get('path_hashes',[])))
+            return reply(record_contact(reputation(device(),d['hash'],d.get('path_hashes',[]))))
         except Denied:return reply({'state':'unavailable'},403)
         except Limited:return reply({'state':'rate_limited'},429)
         except Exception:return reply({'state':'unavailable'},503)
