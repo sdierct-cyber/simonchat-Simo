@@ -22,3 +22,27 @@ body.simo-u-page{background:radial-gradient(ellipse at 16% 0%,#173c60 0,transpar
 .simo-u-notice{background:#102a40;border-left-color:#669cc7;color:#e3f2ff}.simo-u-notice p{color:#d0e4f5}.simo-u-notice[data-tone=warning]{background:#392b16;border-left-color:#ffc46a}.simo-u-notice[data-tone=warning] p{color:#ffe3ad}.simo-u-notice[data-tone=success]{background:#12372b;border-left-color:#61d69a}.simo-u-notice[data-tone=success] p{color:#b9f2d1}
 .simo-u-nav a{border-radius:10px;background:linear-gradient(140deg,#184366,#102d48);padding:9px 12px;font-weight:650}.simo-u-nav a:hover{background:#205779}.simo-u-page .simo-u-fold{background:linear-gradient(120deg,#122b42,#0b2035);border-color:#33546f;border-radius:13px;box-shadow:0 3px 12px #0002}.simo-u-fold>summary{padding:13px 16px;font-size:14px}.simo-u-fold>summary:hover{background:#24466055}.simo-u-page #u-overview{background:linear-gradient(130deg,#142f48,#0d2136);border:1px solid #416580;border-radius:18px;padding:18px}.simo-u-page #u-overview .tiles{gap:11px;grid-template-columns:repeat(3,minmax(0,1fr))}.simo-u-page #u-overview .tiles>div{background:linear-gradient(145deg,#173850,#0a1e31);border:1px solid #33566f;border-radius:13px;padding:14px;min-width:0}.simo-u-page #u-overview h3{display:flex;align-items:center;gap:8px;font-size:15px;line-height:1.4}.simo-u-feature-icon{flex:none;color:#87cfff;width:25px;height:25px}.simo-u-page #u-overview strong{line-height:1.4;color:#c7e6fc}.simo-u-page #u-overview>p{margin:6px 0;font-size:13px}.simo-u-quick summary{background:linear-gradient(145deg,#163d5b,#0a2239);border-color:#5c9bc7;border-radius:12px;box-shadow:0 3px 16px #0003}.simo-u-quick .simo-u-shield{color:#b4d9f4}.simo-u-quick[data-contact=recent] summary{border-color:#7bb6e4}.simo-u-quick[data-contact=warning] summary{border-color:#f0bf65}.simo-u-menu{background:linear-gradient(150deg,#183b58,#0b1e30);border-radius:17px;padding:15px;box-shadow:0 18px 50px #0008}.simo-u-contact{font-size:13px;line-height:1.45;color:#c8def0;margin:8px 0}.simo-u-toast{border-radius:16px;box-shadow:0 14px 45px #0007}
 @media(max-width:760px){.simo-u-page #u-overview .tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:470px){.simo-u-page #u-overview .tiles{grid-template-columns:1fr}.simo-u-page .simo-u-metrics{grid-template-columns:1fr}.simo-u-nav a{flex:1 1 auto}}
+
+/* Accessible, full-width customer controls. No protection logic changes. */
+.simo-u-page .simo-u-fold>summary,.simo-u-page .simo-u-feature>summary{
+ display:flex;align-items:center;justify-content:space-between;gap:12px;
+ width:100%;min-height:52px;padding:14px 18px;list-style:none;
+ background:#174e75;color:#fff;border:1px solid #699bc1;border-radius:11px;
+ font-size:16px;font-weight:700;line-height:1.4;cursor:pointer;
+}
+.simo-u-page .simo-u-fold>summary::-webkit-details-marker,.simo-u-page .simo-u-feature>summary::-webkit-details-marker{display:none}
+.simo-u-page .simo-u-fold>summary::after,.simo-u-page .simo-u-feature>summary::after{content:'+';font-size:24px;line-height:1;flex:none;color:inherit}
+.simo-u-page .simo-u-fold[open]>summary::after,.simo-u-page .simo-u-feature[open]>summary::after{content:'−'}
+.simo-u-page .simo-u-fold[open]>summary{border-radius:11px 11px 0 0;background:#225c7e}
+.simo-u-page .simo-u-feature>summary{margin-top:10px;background:#23435e;font-size:14px;min-height:48px;padding:10px 12px}
+.simo-u-page .simo-u-fold>summary:hover,.simo-u-page .simo-u-feature>summary:hover{background:#286a96;border-color:#acdfff}
+.simo-u-page .simo-u-fold>summary:focus-visible,.simo-u-page .simo-u-feature>summary:focus-visible,.simo-u-page .simo-u-action:focus-visible{outline:3px solid #b9eaff;outline-offset:3px}
+.simo-u-page .simo-u-nav a,.simo-u-page .simo-u-action{display:flex;align-items:center;justify-content:center;text-align:center;min-height:48px;padding:12px 16px;font-size:15px;font-weight:700;line-height:1.4;border:1px solid #75b4dd;border-radius:10px;text-decoration:none;background:#a8ddff;color:#092b44;overflow-wrap:anywhere}
+.simo-u-page .simo-u-action{margin:12px 0 0;width:100%}
+.simo-u-page .simo-u-action:hover,.simo-u-page .simo-u-nav a:hover{background:#e1f3ff;color:#092b44;text-decoration:underline}
+.simo-u-page .simo-u-setup-note{font-size:14px;color:#e2edf7;margin:12px 0 0;line-height:1.5}
+.simo-u-page #u-overview h3{font-size:17px}.simo-u-page #u-overview strong{font-size:15px}
+.simo-u-page #u-overview .tiles>div{display:flex;flex-direction:column;gap:4px}
+.simo-u-page .simo-u-feature{margin-top:auto}
+.simo-u-page .simo-u-fold{margin:12px 0}
+@media(max-width:600px){.simo-u-page .simo-u-nav a{flex:1 1 100%}}
