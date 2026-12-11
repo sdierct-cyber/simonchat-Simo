@@ -28,6 +28,9 @@ def identity_summary(evidence):
     # Return fixed strings, not raw provider data, identifiers, or arbitrary text.
     if not isinstance(evidence,dict):return None
     state=evidence.get('state')
+    if evidence.get('setup_available') is True:
+        if state=='not_enrolled':return ('Private pilot — not enrolled','Customer consent has not been recorded. Open the Security Center to manage eligible pilot access.')
+        if state=='unavailable':return ('Private pilot — unavailable','Current monitoring or eligibility could not be verified. Open the Security Center to manage consent.')
     if state in ('exposed','no_public_match'):
         count=evidence.get('count')
         if type(count) is not int or not 0<=count<=10000 or (state=='exposed')!=(count>0):return None
