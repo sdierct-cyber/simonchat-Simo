@@ -55,16 +55,21 @@ def status(config_path,email,subject,lookup,*,now=None,grant_check=authorize):
 
 def register_identity_status(app,allowed,current_email,get_user):
     from flask import abort, make_response, jsonify, session
+    from simo_identity_web863 import register as register863
+    consent_context=register863(app,allowed,current_email,get_user)
     @app.get('/api/simo-security/identity/status')
     def simo_identity_status838():
         if os.getenv('SIMO_IDENTITY_STATUS838_ENABLED')!='true' or not allowed():abort(404)
         email=current_email();subject=session.get('verified_google_sub')
         if not isinstance(subject,str) or not subject or subject!=session.get('google_sub'):abort(403)
-        result=status(os.getenv('SIMO_IDENTITY_CONFIG838',''),email,subject,get_user)
+        result=consent_context()
+        if result is None:result=status(os.getenv('SIMO_IDENTITY_CONFIG838',''),email,subject,get_user)
         response=make_response(jsonify(result))
         response.headers.update({'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'"})
         return response
     def context():
+        result=consent_context()
+        if result is not None:return result
         if os.getenv('SIMO_IDENTITY_STATUS838_ENABLED')!='true' or not allowed():return {'state':'disabled'}
         subject=session.get('verified_google_sub')
         if not isinstance(subject,str) or not subject or subject!=session.get('google_sub'):return {'state':'unavailable'}
