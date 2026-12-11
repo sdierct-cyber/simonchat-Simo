@@ -1,5 +1,6 @@
 """Isolated Security Plus billing candidate. No network or database writes on import."""
 import os, secrets, sqlite3, time, hmac
+from simo_checkout_guard858 import reserve_checkout, CheckoutLimited
 from contextlib import contextmanager, closing
 from pathlib import Path
 
@@ -139,6 +140,7 @@ def register_billing(app,current_email,get_user):
                     db.execute('INSERT INTO accounts(uid,email,binding) VALUES (?,?,?)',(uid,email,secrets.token_urlsafe(24)))
                     row=db.execute('SELECT * FROM accounts WHERE uid=?',(uid,)).fetchone()
                 if row['email']!=email:raise Conflict()
+                reserve_checkout(db,uid)
             # Commit binding before any provider call; retry uses stable customer key.
             with dbopen(path) as db:
                 row=db.execute('SELECT * FROM accounts WHERE uid=?',(uid,)).fetchone()
@@ -166,6 +168,7 @@ def register_billing(app,current_email,get_user):
                 co=stripe.checkout.Session.create(mode='subscription',customer=row['customer'],line_items=[{'price':prices[plan],'quantity':1}],payment_method_types=['card'],client_reference_id=row['binding'],metadata=meta,subscription_data={'metadata':meta},success_url=base+'/simo-security?billing=returned',cancel_url=base+'/simo-security?billing=canceled',api_key=key,idempotency_key='simo816-checkout-'+attempt)
                 db.execute('UPDATE accounts SET checkout=?,checkout_url=?,checkout_expiry=? WHERE uid=?',(value(co,'id'),value(co,'url'),value(co,'expires_at'),uid))
                 return reply({'url':value(co,'url')})
+        except CheckoutLimited:return reply({'error':'Checkout attempt limit reached. Please try again later.'},429)
         except Conflict:return reply({'error':'Existing subscription or checkout. Manage it before purchasing again.'},409)
         except Exception:return reply({'error':'Security billing unavailable.'},503)
     @app.post('/api/simo-security/billing/portal')
