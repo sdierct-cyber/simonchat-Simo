@@ -22,7 +22,8 @@ def commands(env):
     port = int(env.get('PORT', '10000'))
     if not 1 <= port <= 65535:
         raise ValueError('Invalid port')
-    web = [sys.executable, '-m', 'gunicorn', 'app:app', '--bind', f'0.0.0.0:{port}', '--timeout', '180', '--workers', '1', '--threads', '2']
+    target = 'simo_vpn_wsgi879:app' if enabled(env, 'SIMO_VPN_CONNECT879') else 'app:app'
+    web = [sys.executable, '-m', 'gunicorn', target, '--bind', f'0.0.0.0:{port}', '--timeout', '180', '--workers', '1', '--threads', '2']
     worker = [sys.executable, '-m', 'simo_security_intel_worker'] if all(enabled(env, k) for k in ('SIMO_SECURITY_INTEL_WORKER_ENABLED', 'SIMO_SECURITY_INTEL_SCHEDULER_ENABLED', 'SIMO_SECURITY_INTEL_DOWNLOAD_ENABLED')) else None
     watchdog = [sys.executable, '-m', 'simo_security_intel_watchdog'] if enabled(env, 'SIMO_SECURITY_INTEL_WATCHDOG_ENABLED') else None
     if worker and not watchdog:
@@ -96,10 +97,12 @@ def supervise(env, *, spawn=subprocess.Popen, clock=time.monotonic, sleep=time.s
     env = dict(verified_environment(env), SIMO_SECURITY_RESOURCE_GUARD='true')
     web_cmd, worker_cmd, watch_cmd = commands(env)
     children = []
+
     def start(cmd):
         child = spawn(cmd, env=dict(env), start_new_session=True)
         children.append(child)
         return child
+
     try:
         web = start(web_cmd)
         worker = None
@@ -119,7 +122,7 @@ def supervise(env, *, spawn=subprocess.Popen, clock=time.monotonic, sleep=time.s
                 return rc or 1
             if worker is not None and worker.poll() is not None:
                 print('Security worker exited; automatic restart inhibited.', flush=True)
-                worker = None  # critical exit and crash are not distinguishable yet
+                worker = None
             if watch is not None and watch.poll() is not None:
                 if watch.returncode:
                     print('Security watchdog reported degraded state.', flush=True)
@@ -164,12 +167,12 @@ def stop_children(children):
         except ProcessLookupError:
             pass
     deadline = time.monotonic() + SHUTDOWN_SECONDS
-    for child in children:
+    for child in reversed(children):
         try:
             child.wait(timeout=max(0, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
             pass
-    for child in children:
+    for child in reversed(children):
         try:
             os.killpg(child.pid, signal.SIGKILL)
         except ProcessLookupError:
@@ -232,9 +235,11 @@ def main():
         print('Production supervisor requires Linux/POSIX; use offline tests on Windows.', flush=True)
         return 2
     stop = False
+
     def request_stop(*_):
         nonlocal stop
         stop = True
+
     signal.signal(signal.SIGTERM, request_stop)
     signal.signal(signal.SIGINT, request_stop)
     try:
