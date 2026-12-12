@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Simo Identity Protection</title><link rel="stylesheet" href="/static/simo-identity863.css"></head>
-<body><main><a href="/simo-security">← Security Center</a><h1>Simo Identity Protection</h1><p>Private email breach monitoring pilot. Not comprehensive dark-web or identity theft protection.</p>
+<body><main><a href="/simo-security">← Security Center</a><h1>Simo Identity Protection</h1><p>Breach data provided by <a href="https://haveibeenpwned.com/" rel="noreferrer">Have I Been Pwned</a>.</p><p>Private email breach monitoring pilot. Not comprehensive dark-web or identity theft protection.</p>
 <section><h2>Your monitoring status</h2>
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
 {% if identity.state == 'exposed' %}<p class="warn"><strong>Known breach records found: {{ identity.count }}</strong></p><p>Change affected or reused passwords and enable multifactor authentication.</p><p>Last completed check: {{ identity.last_checked_utc }}</p>
@@ -14,3 +14,4 @@
 {% if identity.can_withdraw %}<section><h2>Stop monitoring</h2><p>Withdrawal deletes your stored breach result and prevents new scheduled checks under this consent. A provider request already in progress cannot be recalled. Anonymous spending records remain.</p><form method="post" action="/simo-security/identity"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="withdraw"><button class="secondary">Withdraw consent and stop monitoring</button></form></section>{% endif %}
 {% if not identity.can_enroll and not identity.can_withdraw %}<p>Enrollment requires operator-approved adult eligibility and verified paid access. This is not yet a publicly available subscription benefit.</p>{% endif %}
 </main></body></html>
+
