@@ -69,9 +69,7 @@ def bootstrap(root, users, tokens, binding):
 
 
 def attach(app):
-    """Mount only authenticated meter route; existing Flask app stays intact on error.
-    Explicitly refuses activation of a publisher until production review.
-    """
+    """Keep the authenticated meter available; opt-in paid scheduler only after review."""
     if os.environ.get('SIMO_VPN_CONNECT879','').lower()!='true':return 'disabled'
     try:
         root=Path(os.environ['SIMO_VPN_STATE879'])
@@ -79,7 +77,22 @@ def attach(app):
         tokens=json.loads(os.environ['SIMO_VPN_PAIRING879'],object_pairs_hook=unique_object)
         binding=json.loads(os.environ['SIMO_VPN_GATEWAY879'],object_pairs_hook=unique_object)
         path=bootstrap(root,users,tokens,binding)
-        app.wsgi_app=mount(app.wsgi_app,str(path))
+        # Keep Step 879 immutable; a separate opt-in runtime overlay is used only
+        # for the existing quota publisher. Incomplete approval leaves the meter on.
+        try:
+            from .activation880 import prepare, start
+            runtime, approved = prepare(path)
+        except Exception:
+            runtime, approved = path, False
+        original = app.wsgi_app
+        app.wsgi_app=mount(original,str(runtime))
+        if approved:
+            try:
+                start(runtime)
+                print('SIMO VPN 880: meter receiver and paid publisher configured; traffic unverified',flush=True)
+                return 'publisher_configured'
+            except Exception:
+                app.wsgi_app=mount(original,str(path))
         print('SIMO VPN 879: authenticated meter receiver mounted; paid traffic HOLD',flush=True)
         return 'meter_receiver_ready'
     except Exception:
