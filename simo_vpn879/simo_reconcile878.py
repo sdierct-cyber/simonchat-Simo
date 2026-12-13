@@ -92,10 +92,14 @@ def snapshot(c,state,*,clock=time.time,loss_reader=losses):
     check(number(a['meter_first_seen'])==m['first_seen'] and m['first_seen']<=observed)
     for k in required-{'month','reviewed'}:number(a[k])
     check(a['fixed_cents']>0 and a['included_lower_bytes']>0)
+    from .cost881 import reconcile
+    fixed = reconcile(c, a, now)
+    check(fixed <= number(c["fixed_cents"]))
     # Cache only a genuinely observed full loss read, not a refreshed timestamp.
     p=state/'loss878.json';cached=load(p) if p.exists() else None
     if not cached or cached['month']!=month(now) or not 0<=now-number(cached['stamp'])<=MAX_LOSS_AGE:
         loss=number(loss_reader(os.environ.get('SIMO_VPN_STRIPE_READ_KEY',''),now));cached={'month':month(now),'stamp':now,'loss':loss};atomic(p,json.dumps(cached).encode('ascii'))
     end=int(clock());check(0<=end-now<=45 and end-observed<=MAX_ANCHOR_AGE and 0<=end-m['last_seen']<=MAX_METER_AGE and 0<=end-number(cached['stamp'])<=MAX_LOSS_AGE and month(end)==month(now))
     used=number(a['team_used_upper_bytes']+a['unmetered_upper_bytes']+m['eth_out'])
-    return {'stamp':end,'cost_stamp':end,'provider_observed_at':observed,'loss_observed_at':cached['stamp'],'complete':True,'provider_reconciled':True,'costs_reconciled':True,'refunds_reconciled':True,'fixed_cents':a['fixed_cents'],'other_direct_cents':a['other_cost_upper_cents'],'unrecovered_losses_cents':number(cached['loss']+a['historical_loss_reserve_cents']),'included':a['included_lower_bytes'],'used':used,'meter':m}
+    return {'stamp':end,'cost_stamp':end,'provider_observed_at':observed,'loss_observed_at':cached['stamp'],'complete':True,'provider_reconciled':True,'costs_reconciled':True,'refunds_reconciled':True,'fixed_cents':fixed,'other_direct_cents':a['other_cost_upper_cents'],'unrecovered_losses_cents':number(cached['loss']+a['historical_loss_reserve_cents']),'included':a['included_lower_bytes'],'used':used,'meter':m}
+
