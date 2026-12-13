@@ -23,6 +23,29 @@ def allocate(db, uid, key, network, occupied):
     return addr
 
 
+def retain_current(db, rows, uid, now, network, server_key):
+    """Reserve historical allocations before releasing expired enrollment slots."""
+    import ipaddress
+    from .provisioning import Provisioner
+    net=ipaddress.IPv4Network(network)
+    db.execute('CREATE TABLE IF NOT EXISTS allocation884(uid INTEGER NOT NULL, public_key TEXT PRIMARY KEY, address TEXT UNIQUE NOT NULL)')
+    seen=set()
+    current=[]
+    for row in rows:
+        e=row['enrollment']; owner=e['uid']; expiry=e['expires']
+        key=Provisioner.key(row['public_key']); addr=ipaddress.IPv4Address(row['address'])
+        if (type(owner) is not int or owner<1 or owner in seen or type(expiry) is not int or expiry<0
+                or key==server_key or addr not in net or addr in (net.network_address,net.broadcast_address,net.network_address+1)):
+            raise ValueError('Invalid historical allocation')
+        seen.add(owner)
+        db.execute('INSERT OR IGNORE INTO allocation884 VALUES(?,?,?)',(owner,key,str(addr)))
+        if db.execute('SELECT uid,address FROM allocation884 WHERE public_key=?',(key,)).fetchone()!=(owner,str(addr)):
+            raise ValueError('Historical allocation conflict')
+        if owner!=uid and expiry>now:
+            current.append(row)
+    return current
+
+
 def enabled():
     return os.environ.get('SIMO_VPN_CUSTOMER_ENROLL884') == 'true' and os.environ.get('SIMO_VPN_CONNECT879') == 'true'
 
@@ -83,13 +106,14 @@ def change(email,subject,lookup,action,key=None):
         key=Provisioner.key(key)
         if key==binding['server_key'] or any(r['public_key']==key for r in other): raise PermissionError('Key conflict')
         if own and own[0]['public_key']!=key: raise PermissionError('Disconnect old device before replacing')
-        if len(other)>=binding['capacity']: raise OverflowError('Pilot capacity reached')
         path=state/'customer-allocation884.sqlite'
         fd=os.open(path,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600); os.close(fd)
         private_path(path)
         if path.stat().st_nlink!=1: raise ValueError('Invalid allocation database')
         with contextlib.closing(sqlite3.connect(path,timeout=2)) as db,db:
             db.execute('BEGIN IMMEDIATE')
+            other=retain_current(db,rows,uid,now,binding['subnet'],binding['server_key'])
+            if len(other)>=binding['capacity']: raise OverflowError('Pilot capacity reached')
             addr=allocate(db,uid,key,binding['subnet'],{r['address'] for r in other}) if not own else own[0]['address']
             # An existing owner-approved allocation is also recorded, avoiding later reuse.
             db.execute('CREATE TABLE IF NOT EXISTS allocation884(uid INTEGER NOT NULL, public_key TEXT PRIMARY KEY, address TEXT UNIQUE NOT NULL)')
