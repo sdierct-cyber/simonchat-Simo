@@ -38,7 +38,7 @@ def usage(data, now):
         raise ValueError('Invalid usage')
     return int((Decimal(raw)*100).to_integral_value(rounding=ROUND_CEILING))
 
-def reconcile(config, anchor, now, reader=fetch):
+def cost_observation(config, anchor, now, reader=fetch):
     global _cache
     fixed = config['fixed_cents']
     if type(fixed) is not int or fixed < 4000:
@@ -59,7 +59,11 @@ def reconcile(config, anchor, now, reader=fetch):
             data = reader()
             cents = usage(data,now)
             _cache = now,data
-    return max(fixed,anchor['fixed_cents'],int(bound)+cents)
+        stamp = int(dt.datetime.fromisoformat(_cache[1]['generated_at']).timestamp())
+    return max(fixed,anchor['fixed_cents'],int(bound)+cents), stamp
+
+def reconcile(config, anchor, now, reader=fetch):
+    return cost_observation(config, anchor, now, reader)[0]
 
 def main():
     from .activation880 import policy, owner_status
@@ -68,7 +72,12 @@ def main():
         c = policy(os.environ['SIMO_VPN_POLICY880'])
         status['fixed_cents'] = c['fixed_cents']
         status['exact_40'] = c['fixed_cents']==4000
-        status['policy_and_usage_floor_cents'] = reconcile(c,{'fixed_cents':0},int(time.time()))
+        floor, billed = cost_observation(c, {'fixed_cents':status.get('monthly_fixed_cents',0)}, int(time.time()))
+        status.update(policy_and_usage_floor_cents=floor, billing_observed_at=billed)
+        if 'SIMO_VPN_MONTH882' in os.environ:
+            status['monthly_cost_evidence_current'] = bool(
+                status.get('monthly_limits_valid') and billed >= status['limits_observed_at']
+                and floor <= c['fixed_cents'])
         status['cost_check'] = 'over_budget' if status['policy_and_usage_floor_cents'] > c['fixed_cents'] else 'within_provisional_limit'
     except Exception:
         status['cost_check']='hold'
