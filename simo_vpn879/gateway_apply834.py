@@ -60,6 +60,11 @@ def execute(config,*,apply=False,runner=None,now=None,raw_lease=_FROM_FILE):
             raw=raw_lease if type(raw_lease) is bytes and len(raw_lease)<=MAX_BYTES else None
         raw=guarded_lease(raw,key,p,config['server_key'],state,t,apply=apply)
         try:
+            if apply and raw is not None and config.get('customer_allocations884') is True and config.get('quota876') is True:
+                # Import only peers from the current verified, replay-guarded lease.
+                from .signed_allocations884 import remember
+                peers,_=verify(key,raw,server_key=config['server_key'],subnet=str(p.network),capacity=p.capacity,now=t)
+                remember(p,peers)
             result=apply_lease(p,key,raw,interface=config['interface'],endpoint=config['endpoint'],server_key=config['server_key'],runner=runner or subprocess.run,apply=apply,now=now)
         except Exception:result={'state':'degraded','gateway_verified':False,'traffic_protection_verified':False}
         result['checked_at']=t
