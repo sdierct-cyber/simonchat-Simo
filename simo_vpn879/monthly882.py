@@ -1,0 +1,39 @@
+"""Single-gateway monthly limits. No uploads, credential output or provider writes.
+
+SIMO_VPN_MONTH882 is private JSON reviewed for this UTC month. Use actual
+accrued allowance rounded down, never the projected end-of-month pool.
+The usage bounds must cover all pre-meter egress, other workloads and
+unmetered traffic for the entire period. Invalidate before changing team,
+plan, gateway or expenses. No automatic rollover or fabricated observations.
+"""
+import os
+import json
+from .simo_meter_common878 import meter_payload, month_start
+from .simo_vpn_budget869 import check, number
+
+KEY = 'SIMO_VPN_MONTH882'
+
+def limits(meter, now):
+    from .activation880 import ANCHOR_FIELDS
+    from .gateway_publish877 import unique_object
+    meter_payload(meter, now)
+    raw = os.environ[KEY]
+    check(len(raw) <= 4096)
+    a = json.loads(raw, object_pairs_hook=unique_object)
+    check(type(a) is dict and set(a) == ANCHOR_FIELDS | {
+        'single_gateway', 'month_bounds_approved', 'non_do_fixed_upper_cents'})
+    for key in ('single_gateway', 'month_bounds_approved', 'reviewed'):
+        check(a.pop(key) is True)
+    a['reviewed'] = True
+    bound = number(a.pop('non_do_fixed_upper_cents'))
+    check(bound > 0 and str(bound) == os.environ['SIMO_NON_DO_FIXED_UPPER_CENTS881'])
+    check(a['month'] == meter['month'])
+    for field in ANCHOR_FIELDS - {'month', 'reviewed'}:
+        number(a[field])
+    check(month_start(now) <= a['meter_first_seen'] == meter['first_seen']
+          <= a['observed_at'] <= now)
+    check(a['included_lower_bytes'] > 0 and a['fixed_cents'] >= 4000)
+    check(a['fixed_cents'] >= bound + 600)
+    check(a['team_used_upper_bytes'] > 0 and a['unmetered_upper_bytes'] > 0)
+    number(a['team_used_upper_bytes'] + a['unmetered_upper_bytes'] + meter['eth_out'])
+    return a

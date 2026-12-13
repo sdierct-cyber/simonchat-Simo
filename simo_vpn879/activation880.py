@@ -106,7 +106,11 @@ def local_evidence(c, now, *, load=None):
     load = load or real_load
     state, binding = config(c)
     meter = load(state / 'meter878.json')
-    anchor = reviewed_anchor(load(c['provider_anchor']), meter, now)
+    from .monthly882 import KEY, limits
+    if KEY in os.environ:
+        anchor = limits(meter, now)
+    else:
+        anchor = reviewed_anchor(load(c['provider_anchor']), meter, now)
     _, rows = roster(c, binding)
     return anchor, len(rows)
 
@@ -179,8 +183,16 @@ def owner_status():
         result['meter_first_seen'] = meter['first_seen']
         result['meter_month'] = meter['month']
         result['meter_observed_at'] = meter['last_seen']
-        reviewed_anchor(load(base['provider_anchor']), meter, now)
-        result['provider_anchor_current'] = True
+        from .monthly882 import KEY, limits
+        if KEY in os.environ:
+            result['monthly_limits_valid'] = False
+            a = limits(meter, now)
+            result.update(monthly_limits_valid=True, monthly_fixed_cents=a['fixed_cents'], limits_observed_at=a['observed_at'],
+                          included_lower_bytes=a['included_lower_bytes'],
+                          used_upper_bytes=a['team_used_upper_bytes'] + a['unmetered_upper_bytes'] + meter['eth_out'])
+        else:
+            reviewed_anchor(load(base['provider_anchor']), meter, now)
+            result['provider_anchor_current'] = True
     except Exception:
         pass
     try:
