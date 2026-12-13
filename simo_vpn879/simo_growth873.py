@@ -1,4 +1,4 @@
-"""Offline budget reservation and nft check-only candidate. No apply path."""
+"""Budget reservation for the signed publisher. No gateway changes here."""
 import datetime as dt
 import ipaddress
 import os
@@ -45,7 +45,7 @@ def settle(path, stamp, totals, now):
             db.execute('UPDATE charges SET final=? WHERE stamp=? AND uid=?',(actual,stamp,uid))
 
 def propose(path, policy, *, now, stamp, accounts, devices, included, used,
-            account_cap, block, meter, complete, subnet="10.77.84.0/24"):
+            account_cap, block, meter, complete, subnet="10.77.84.0/24", included_start=False):
     """Trusted complete inputs only. Standalone shadow DB, one gateway per pool.
     included/used are provider bytes. account_cap/block are inner bytes.
     Reserve the whole current month's inner usage PLUS provider usage to
@@ -64,6 +64,12 @@ def propose(path, policy, *, now, stamp, accounts, devices, included, used,
     for addr,uid in devices.items():
         check(type(addr) is str and ipaddress.IPv4Address(addr) in network
               and 2<=int(addr.split('.')[-1])<=254 and number(uid)>0)
+    # Only the reconciled publisher opts in. Never count unsigned devices.
+    if included_start:
+        check(included_start is True and included > 0)
+        check(set(accounts) <= set(devices.values()))
+        check(policy.fixed_cents >= 4000 and account_cap <= 40_000_000_000)
+        check(used >= number(meter['eth_out']))
     budget,room=policy.allowance(sum(accounts.values()))
     check(number(policy.reserve_bytes)>0)
     check(policy.margin_bps>=7000 and policy.share_bps<=1500 and policy.ceiling_cents<=5000)
@@ -102,7 +108,13 @@ def propose(path, policy, *, now, stamp, accounts, devices, included, used,
                 budget=min(budget,max(prior_budget,historical or 0))
         db.execute('INSERT INTO growth VALUES(?,?,?,?)',(stamp,paid,net,budget))
         available=included+budget*GIB-used-policy.reserve_bytes
-        pool=max(0,available)*4//5 if room>=0 and accounts else 0
+        # Below target, a new reservation must fit in reviewed included
+        # transfer alone, after usage, reserve, overhead and prior debits.
+        startup = included_start and room < 0 and bool(accounts)
+        if startup:
+            check(budget == 0)
+            available = included - used - policy.reserve_bytes
+        pool=max(0,available)*4//5 if accounts and (room>=0 or startup) else 0
         debits=dict(db.execute('SELECT uid,SUM(COALESCE(final,reserved)) FROM charges WHERE period=? GROUP BY uid',(period,)))
         left=max(0,pool-sum(debits.values()))
         eligible=sorted(set(devices.values()) & set(accounts))
@@ -119,7 +131,8 @@ def propose(path, policy, *, now, stamp, accounts, devices, included, used,
     direct=policy.fixed_cents+policy.other_cost_cents
     remaining=max(0,budget-incurred)
     worst=net-direct-max(incurred,budget)
-    reason=('no_paid_accounts' if not paid else 'margin_hold' if room<incurred
+    reason=('no_paid_accounts' if not paid else 'included_only' if startup and grants
+            else 'reserve_hold' if startup and not left else 'margin_hold' if room<incurred
             else 'over_budget' if incurred>budget else 'reserve_hold' if not left and not grants
             else 'no_eligible_capacity' if not grants else 'simulation_only')
     return {'expires':expiry,'reason':reason,'remaining_overage_cents':remaining,
@@ -167,10 +180,15 @@ def from_source(path,policy,source,clock):
         extras=number(s['other_direct_cents'])+number(s['unrecovered_losses_cents'])
         policy=replace(policy,other_cost_cents=max(number(policy.other_cost_cents),extras),
             fixed_cents=max(number(policy.fixed_cents),number(s['fixed_cents'])))
-        accounts=paid_accounts(s['rows'],s['lookup'],s['retrieve'],s['settled'],now)
+        # The signed lease bridge narrows devices to currently approved
+        # peers. A revoked account cannot fund anyone else's quota.
+        approved = set(s['devices'].values())
+        rows = [r for r in s['rows'] if r['uid'] in approved]
+        check(len(rows)==len(approved) and {r['uid'] for r in rows}==approved)
+        accounts=paid_accounts(rows,s['lookup'],s['retrieve'],s['settled'],now)
         end=int(clock())
         check(0<=end-s['cost_stamp']<=60)
-        return propose(path,policy,now=end,accounts=accounts,**{
+        return propose(path,policy,now=end,accounts=accounts,included_start=True,**{
             k:s[k] for k in ('stamp','devices','included','used','account_cap','block','meter','complete')}, subnet=s['subnet'])
     except Exception:
         return dict(traffic_enforced=False,bytes={},candidate=None,decision='hold')
