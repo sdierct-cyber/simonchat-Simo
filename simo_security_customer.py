@@ -79,6 +79,8 @@ def register_customer_security(app, enabled, current_email, get_user, owner_prev
     billing_context=register_billing(app,current_email,get_user)
     from simo_identity_status838 import register_identity_status
     identity_context=register_identity_status(app,allowed,current_email,get_user)
+    from simo_vpn879.customer_enrollment884 import register as register_vpn884
+    vpn_setup_available=register_vpn884(app,allowed,current_email,get_user)
 
     @app.context_processor
     def customer_security_navigation():
@@ -89,7 +91,7 @@ def register_customer_security(app, enabled, current_email, get_user, owner_prev
         if not allowed(): abort(404)
         from simo_security_registry827 import snapshot
         auto=auto_page_context(); billing=billing_context(); identity=identity_context()
-        response=make_response(render_template('simo_security_customer.html', local_family=(request.host=='127.0.0.1:5000' and request.remote_addr=='127.0.0.1' and os.environ.get('SIMO_FAMILY737_LOCAL')=='true' and not any(k in request.headers for k in ('Forwarded','X-Forwarded-For','X-Forwarded-Host','X-Forwarded-Proto'))), **auto, **billing, suite827=snapshot(auto,billing,identity), identity838=identity))
+        response=make_response(render_template('simo_security_customer.html', local_family=(request.host=='127.0.0.1:5000' and request.remote_addr=='127.0.0.1' and os.environ.get('SIMO_FAMILY737_LOCAL')=='true' and not any(k in request.headers for k in ('Forwarded','X-Forwarded-For','X-Forwarded-Host','X-Forwarded-Proto'))), **auto, **billing, suite827=snapshot(auto,billing,identity), identity838=identity, vpn884_setup_available=vpn_setup_available()))
         response.headers.update({'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; frame-src chrome-extension:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"})
         return response
 

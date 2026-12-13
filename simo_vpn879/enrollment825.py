@@ -47,12 +47,12 @@ class PilotEnrollment:
             return result
         self.service=EntitlementService(provisioner,live_retrieve,approved_prices,max_checks=20)
 
-    def _gateway(self):
+    def _gateway(self, *, approved_peers=None):
         def read(field):
             return self.runner(['/usr/bin/wg','show',self.interface,field],check=True,capture_output=True,text=True,timeout=15).stdout.strip()
         if read('public-key')!=self.server_key or read('listen-port')!=self.endpoint.rpartition(':')[2]:
             raise RuntimeError('Gateway key or listen port mismatch')
-        return reconcile(self.p,self.interface,dedicated=True,apply=False,runner=self.runner)
+        return reconcile(self.p,self.interface,dedicated=True,apply=False,runner=self.runner,approved_peers=approved_peers)
 
     def enroll(self, account, device, key, mapping, *, verified_owner_roster=False):
         # mapping MUST be from a private trusted owner roster, not a request body.

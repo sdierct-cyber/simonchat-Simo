@@ -99,7 +99,9 @@ def apply_lease(provisioner,public_key,raw,*,interface,endpoint,server_key,runne
     """
     if type(apply) is not bool:raise ValueError('Explicit apply flag required')
     svc=PilotEnrollment(provisioner,lambda _:None,['price_unused'],interface=interface,endpoint=endpoint,server_key=server_key,runner=runner)
-    svc._gateway()
+    # Identity and unknown-peer checks stay in place; historical allocations
+    # must not consume the active signed-lease capacity during read-only preview.
+    svc._gateway(approved_peers=frozenset())
     try:
         approved,expiry=verify(public_key,raw,server_key=server_key,subnet=str(provisioner.network),capacity=provisioner.capacity,now=now)
         if clock(now)>=expiry:raise ValueError('Expired lease')
