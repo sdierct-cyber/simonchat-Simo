@@ -61,6 +61,14 @@ def receive(c,m,now):
             old=load(target);check(m['last_seen']>old['last_seen'])
             if m['month']==old['month']:
                 check(m['first_seen']==old['first_seen'] and all(m[k]>=old[k] for k in ('eth_out','tun_tx','tun_rx')))
+            else:
+                # Step 886: retain boundary observations without authorizing any
+                # new usage. Failure must not interrupt existing meter delivery.
+                from .rollover886 import record
+                try:
+                    record(state,old,m,now,write=atomic)
+                except Exception:
+                    pass
         atomic(target,json.dumps(m,separators=(',',':')).encode('ascii'))
 
 def mount(app,config_path,*,clock=time.time):
