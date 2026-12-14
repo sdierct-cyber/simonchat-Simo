@@ -108,13 +108,11 @@ def propose(path, policy, *, now, stamp, accounts, devices, included, used,
                 budget=min(budget,max(prior_budget,historical or 0))
         db.execute('INSERT INTO growth VALUES(?,?,?,?)',(stamp,paid,net,budget))
         available=included+budget*GIB-used-policy.reserve_bytes
-        # Below target, a new reservation must fit in reviewed included
-        # transfer alone, after usage, reserve, overhead and prior debits.
-        startup = included_start and room < 0 and bool(accounts)
-        if startup:
-            check(budget == 0)
-            available = included - used - policy.reserve_bytes
-        pool=max(0,available)*4//5 if accounts and (room>=0 or startup) else 0
+        # All grants, including bundled transfer, require the modeled margin.
+        # Never authorize new bytes if existing overage exceeds the growth cap.
+        incurred=(max(0,used-included)+GIB-1)//GIB
+        funded=bool(accounts) and room>=incurred and budget>=incurred
+        pool=max(0,available)*4//5 if funded else 0
         debits=dict(db.execute('SELECT uid,SUM(COALESCE(final,reserved)) FROM charges WHERE period=? GROUP BY uid',(period,)))
         left=max(0,pool-sum(debits.values()))
         eligible=sorted(set(devices.values()) & set(accounts))
@@ -127,12 +125,12 @@ def propose(path, policy, *, now, stamp, accounts, devices, included, used,
                 left-=n
         db.execute('INSERT INTO epochs VALUES(?,?,?,?,?,?)',(stamp,period,expiry,included,used,'candidate' if grants else 'hold'))
         db.executemany('INSERT INTO charges VALUES(?,?,?,?,NULL)',[(stamp,period,u,n) for u,n in grants.items()])
-    incurred=(max(0,used-included)+GIB-1)//GIB
     direct=policy.fixed_cents+policy.other_cost_cents
     remaining=max(0,budget-incurred)
     worst=net-direct-max(incurred,budget)
-    reason=('no_paid_accounts' if not paid else 'included_only' if startup and grants
-            else 'reserve_hold' if startup and not left else 'margin_hold' if room<incurred
+    check(not grants or (net>0 and worst*10000>=net*policy.margin_bps))
+    reason=('no_paid_accounts' if not paid
+            else 'margin_hold' if room<incurred
             else 'over_budget' if incurred>budget else 'reserve_hold' if not left and not grants
             else 'no_eligible_capacity' if not grants else 'simulation_only')
     return {'expires':expiry,'reason':reason,'remaining_overage_cents':remaining,
@@ -164,6 +162,13 @@ def rules(devices,grants,ttl):
     lines.extend([prefix+' iifname "simo0" drop',prefix+' oifname "simo0" drop'])
     return '\n'.join(lines)+'\n'
 
+def provider_window(snapshot, now):
+    # Reject grants that could extend past the reviewed 24-hour window.
+    observed=number(snapshot['provider_observed_at'])
+    stamp=number(snapshot['stamp'])
+    check(month(observed)==month(now) and observed<=stamp<=now)
+    check(stamp+120<=observed+86400)
+
 def from_source(path,policy,source,clock):
     """Trusted server adapter only. Never accept a customer-provided snapshot."""
     from .simo_vpn_budget869 import paid_accounts
@@ -172,6 +177,7 @@ def from_source(path,policy,source,clock):
         check(s['complete'] is True and s['provider_reconciled'] is True)
         now=int(clock())
         check(0<=now-number(s['stamp'])<=60)
+        provider_window(s,now)
         from dataclasses import replace
         # Reconciled costs exclude VPN transfer (handled separately). Do not
         # double count refunds/fees already deducted from invoice settlement.
