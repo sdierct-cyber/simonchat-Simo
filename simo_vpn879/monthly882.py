@@ -20,7 +20,10 @@ def limits(meter, now):
     raw = os.environ[KEY]
     check(len(raw) <= 4096)
     a = json.loads(raw, object_pairs_hook=unique_object)
-    check(type(a) is dict and set(a) == ANCHOR_FIELDS | {
+    check(type(a) is dict)
+    all_billed = a.pop('all_transfer_billed888', False)
+    check(type(all_billed) is bool)
+    check(set(a) == ANCHOR_FIELDS | {
         'single_gateway', 'month_bounds_approved', 'non_do_fixed_upper_cents'})
     for key in ('single_gateway', 'month_bounds_approved', 'reviewed'):
         check(a.pop(key) is True)
@@ -32,13 +35,20 @@ def limits(meter, now):
         number(a[field])
     check(month_start(now) <= a['meter_first_seen'] == meter['first_seen']
           <= a['observed_at'] <= now)
-    check(a['included_lower_bytes'] > 0 and a['fixed_cents'] >= 4000)
+    # Explicit zero allowance only. Retain every reviewed usage and cost bound.
+    check((a['included_lower_bytes'] == 0 if all_billed else
+           a['included_lower_bytes'] > 0) and a['fixed_cents'] >= 4000)
     check(a['fixed_cents'] >= bound + 600)
     check(a['team_used_upper_bytes'] > 0 and a['unmetered_upper_bytes'] > 0)
     number(a['team_used_upper_bytes'] + a['unmetered_upper_bytes'] + meter['eth_out'])
     # Step 883: the new credential can only narrow the reviewed envelope.
     # No new month, new financial evidence or usage bound is created here.
-    from .provider883 import TOKEN, restrict
-    if TOKEN in os.environ:
+    from .provider883 import TOKEN, restrict, observe, PLAN_CENTS
+    if all_billed:
+        # Still require live plan verification; never credit estimated allowance.
+        check(TOKEN in os.environ)
+        plan = observe(now)
+        check(plan['plan_cents'] == PLAN_CENTS)
+    elif TOKEN in os.environ:
         a = restrict(a, now)
     return a
