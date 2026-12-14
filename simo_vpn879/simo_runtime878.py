@@ -29,7 +29,10 @@ def run(c, *, clock=time.time, subscription_reader=None, settlement_reader=None,
         s=reconcile878.snapshot(c,state,clock=wall)
         check(s['complete'] is True and s['provider_reconciled'] is True and s['costs_reconciled'] is True and s['refunds_reconciled'] is True)
         now=int(wall());check(0<=now-number(s['stamp'])<=30 and 0<=now-number(s['cost_stamp'])<=30)
-        check(number(s['fixed_cents'])>0 and number(s['included'])>0)
+        # Step 888 keeps zero-inclusion opt-in separate from legacy policy.
+        all_billed=s.get('all_transfer_billed888',False)
+        check(type(all_billed) is bool and number(s['fixed_cents'])>0)
+        check(number(s['included'])==0 if all_billed else number(s['included'])>0)
         policy=Policy(fixed_cents=number(c['fixed_cents']),other_cost_cents=number(c['other_cost_cents']),ceiling_cents=5000,reserve_bytes=200*GIB)
         reserve=number(c['invoice_reserve_cents'])
         reader=settlement_reader or settlement(os.environ.get('SIMO_VPN_STRIPE_READ_KEY',''),reserve_cents=reserve)

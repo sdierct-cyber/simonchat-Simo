@@ -45,7 +45,7 @@ def settle(path, stamp, totals, now):
             db.execute('UPDATE charges SET final=? WHERE stamp=? AND uid=?',(actual,stamp,uid))
 
 def propose(path, policy, *, now, stamp, accounts, devices, included, used,
-            account_cap, block, meter, complete, subnet="10.77.84.0/24", included_start=False):
+            account_cap, block, meter, complete, subnet="10.77.84.0/24", included_start=False, all_transfer_billed=False):
     """Trusted complete inputs only. Standalone shadow DB, one gateway per pool.
     included/used are provider bytes. account_cap/block are inner bytes.
     Reserve the whole current month's inner usage PLUS provider usage to
@@ -65,8 +65,11 @@ def propose(path, policy, *, now, stamp, accounts, devices, included, used,
         check(type(addr) is str and ipaddress.IPv4Address(addr) in network
               and 2<=int(addr.split('.')[-1])<=254 and number(uid)>0)
     # Only the reconciled publisher opts in. Never count unsigned devices.
+    check(type(all_transfer_billed) is bool)
+    if all_transfer_billed:
+        check(included_start is True and included == 0)
     if included_start:
-        check(included_start is True and included > 0)
+        check(included_start is True and (included > 0 or all_transfer_billed))
         check(set(accounts) <= set(devices.values()))
         check(policy.fixed_cents >= 4000 and account_cap <= 40_000_000_000)
         check(used >= number(meter['eth_out']))
@@ -194,7 +197,11 @@ def from_source(path,policy,source,clock):
         accounts=paid_accounts(rows,s['lookup'],s['retrieve'],s['settled'],now)
         end=int(clock())
         check(0<=end-s['cost_stamp']<=60)
-        return propose(path,policy,now=end,accounts=accounts,included_start=True,**{
+        all_billed=s.get('all_transfer_billed888',False)
+        check(type(all_billed) is bool)
+        check(s['included']==0 if all_billed else s['included']>0)
+        return propose(path,policy,now=end,accounts=accounts,included_start=True,
+                       all_transfer_billed=all_billed,**{
             k:s[k] for k in ('stamp','devices','included','used','account_cap','block','meter','complete')}, subnet=s['subnet'])
     except Exception:
         return dict(traffic_enforced=False,bytes={},candidate=None,decision='hold')
