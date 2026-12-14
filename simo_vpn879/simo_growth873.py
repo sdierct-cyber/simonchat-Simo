@@ -45,7 +45,7 @@ def settle(path, stamp, totals, now):
             db.execute('UPDATE charges SET final=? WHERE stamp=? AND uid=?',(actual,stamp,uid))
 
 def propose(path, policy, *, now, stamp, accounts, devices, included, used,
-            account_cap, block, meter, complete, subnet="10.77.84.0/24", included_start=False, all_transfer_billed=False):
+            account_cap, block, meter, complete, subnet="10.77.84.0/24", included_start=False, all_transfer_billed=False, startup_included=False):
     """Trusted complete inputs only. Standalone shadow DB, one gateway per pool.
     included/used are provider bytes. account_cap/block are inner bytes.
     Reserve the whole current month's inner usage PLUS provider usage to
@@ -65,7 +65,9 @@ def propose(path, policy, *, now, stamp, accounts, devices, included, used,
         check(type(addr) is str and ipaddress.IPv4Address(addr) in network
               and 2<=int(addr.split('.')[-1])<=254 and number(uid)>0)
     # Only the reconciled publisher opts in. Never count unsigned devices.
-    check(type(all_transfer_billed) is bool)
+    check(type(all_transfer_billed) is bool and type(startup_included) is bool)
+    if startup_included:
+        check(included_start is True and not all_transfer_billed and included > 0)
     if all_transfer_billed:
         check(included_start is True and included == 0)
     if included_start:
@@ -111,11 +113,17 @@ def propose(path, policy, *, now, stamp, accounts, devices, included, used,
                 budget=min(budget,max(prior_budget,historical or 0))
         db.execute('INSERT INTO growth VALUES(?,?,?,?)',(stamp,paid,net,budget))
         available=included+budget*GIB-used-policy.reserve_bytes
-        # All grants, including bundled transfer, require the modeled margin.
-        # Never authorize new bytes if existing overage exceeds the growth cap.
+        # Startup exception: reviewed included capacity only, with no overage
+        # budget and no prior paid-transfer budget in this UTC month.
+        # The ordinary expansion path still requires the full modeled margin.
         incurred=(max(0,used-included)+GIB-1)//GIB
         funded=bool(accounts) and room>=incurred and budget>=incurred
-        pool=max(0,available)*4//5 if funded else 0
+        prior_paid_budget=db.execute(
+            'SELECT 1 FROM growth JOIN epochs USING(stamp) WHERE period=? AND budget>0 LIMIT 1',
+            (period,)).fetchone()
+        startup=bool(startup_included and accounts and room<0 and budget==0
+                     and incurred==0 and not prior_paid_budget)
+        pool=max(0,available)*4//5 if (funded or startup) else 0
         debits=dict(db.execute('SELECT uid,SUM(COALESCE(final,reserved)) FROM charges WHERE period=? GROUP BY uid',(period,)))
         left=max(0,pool-sum(debits.values()))
         eligible=sorted(set(devices.values()) & set(accounts))
@@ -126,18 +134,20 @@ def propose(path, policy, *, now, stamp, accounts, devices, included, used,
             if n:
                 grants[u]=n
                 left-=n
-        db.execute('INSERT INTO epochs VALUES(?,?,?,?,?,?)',(stamp,period,expiry,included,used,'candidate' if grants else 'hold'))
+        db.execute('INSERT INTO epochs VALUES(?,?,?,?,?,?)',(stamp,period,expiry,included,used,('startup_included' if startup else 'candidate') if grants else 'hold'))
         db.executemany('INSERT INTO charges VALUES(?,?,?,?,NULL)',[(stamp,period,u,n) for u,n in grants.items()])
     direct=policy.fixed_cents+policy.other_cost_cents
     remaining=max(0,budget-incurred)
     worst=net-direct-max(incurred,budget)
-    check(not grants or (net>0 and worst*10000>=net*policy.margin_bps))
+    check(not grants or (net>0 and (worst*10000>=net*policy.margin_bps or startup)))
     reason=('no_paid_accounts' if not paid
-            else 'margin_hold' if room<incurred
+            else 'startup_included_only' if startup and grants
+            else 'margin_hold' if room<incurred and not startup
             else 'over_budget' if incurred>budget else 'reserve_hold' if not left and not grants
             else 'no_eligible_capacity' if not grants else 'simulation_only')
     return {'expires':expiry,'reason':reason,'remaining_overage_cents':remaining,
             'modeled_surplus_cents':worst,
+            'startup_margin_exception':bool(startup and grants),
             'modeled_margin_bps':worst*10000//net if net else None,'bytes':grants,'budget_cents':budget,'traffic_enforced':False,
             'forecast_overage_cents':(max(0,used-included)+GIB-1)//GIB,
             'paid':paid,'net_cents':net,'candidate':rules(devices,grants,expiry-now)}
@@ -200,8 +210,12 @@ def from_source(path,policy,source,clock):
         all_billed=s.get('all_transfer_billed888',False)
         check(type(all_billed) is bool)
         check(s['included']==0 if all_billed else s['included']>0)
+        startup=s.get('startup_included889',False)
+        check(type(startup) is bool)
+        if startup:
+            check(os.environ.get('SIMO_VPN_STARTUP_INCLUDED889')=='true' and not all_billed)
         return propose(path,policy,now=end,accounts=accounts,included_start=True,
-                       all_transfer_billed=all_billed,**{
+                       all_transfer_billed=all_billed,startup_included=startup,**{
             k:s[k] for k in ('stamp','devices','included','used','account_cap','block','meter','complete')}, subnet=s['subnet'])
     except Exception:
         return dict(traffic_enforced=False,bytes={},candidate=None,decision='hold')
