@@ -105,6 +105,12 @@ def snapshot(c,state,*,clock=time.time,loss_reader=losses):
     for k in required-{'month','reviewed'}:number(a[k])
     # Only validated Step 882 monthly policy can opt into zero free transfer.
     all_billed = monthly and a['included_lower_bytes'] == 0
+    # Explicit owner opt-in, only with reviewed positive included allowance
+    # and the live Step 883 provider guard. Never turn a planning estimate
+    # or a zero-inclusion policy into prepaid startup capacity.
+    from .provider883 import TOKEN
+    startup = (os.environ.get('SIMO_VPN_STARTUP_INCLUDED889') == 'true'
+               and monthly and not all_billed and bool(os.environ.get(TOKEN)))
     check(a['fixed_cents']>0 and (a['included_lower_bytes']>0 or all_billed))
     from .cost881 import cost_observation
     fixed, billed_at = cost_observation(c, a, now)
@@ -117,5 +123,5 @@ def snapshot(c,state,*,clock=time.time,loss_reader=losses):
         loss=number(loss_reader(os.environ.get('SIMO_VPN_STRIPE_READ_KEY',''),now));cached={'month':month(now),'stamp':now,'loss':loss};atomic(p,json.dumps(cached).encode('ascii'))
     end=int(clock());check(0<=end-now<=45 and (monthly or end-observed<=MAX_ANCHOR_AGE) and 0<=end-billed_at<=86400 and 0<=end-m['last_seen']<=MAX_METER_AGE and 0<=end-number(cached['stamp'])<=MAX_LOSS_AGE and month(end)==month(now))
     used=number(a['team_used_upper_bytes']+a['unmetered_upper_bytes']+m['eth_out'])
-    return {**({'all_transfer_billed888':True} if all_billed else {}),'stamp':end,'cost_stamp':end,'provider_observed_at':billed_at if monthly else observed,'loss_observed_at':cached['stamp'],'complete':True,'provider_reconciled':True,'costs_reconciled':True,'refunds_reconciled':True,'fixed_cents':fixed,'other_direct_cents':a['other_cost_upper_cents'],'unrecovered_losses_cents':number(cached['loss']+a['historical_loss_reserve_cents']),'included':a['included_lower_bytes'],'used':used,'meter':m}
+    return {**({'all_transfer_billed888':True} if all_billed else {}),**({'startup_included889':True} if startup else {}),'stamp':end,'cost_stamp':end,'provider_observed_at':billed_at if monthly else observed,'loss_observed_at':cached['stamp'],'complete':True,'provider_reconciled':True,'costs_reconciled':True,'refunds_reconciled':True,'fixed_cents':fixed,'other_direct_cents':a['other_cost_upper_cents'],'unrecovered_losses_cents':number(cached['loss']+a['historical_loss_reserve_cents']),'included':a['included_lower_bytes'],'used':used,'meter':m}
 
