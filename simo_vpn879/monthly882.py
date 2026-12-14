@@ -36,4 +36,9 @@ def limits(meter, now):
     check(a['fixed_cents'] >= bound + 600)
     check(a['team_used_upper_bytes'] > 0 and a['unmetered_upper_bytes'] > 0)
     number(a['team_used_upper_bytes'] + a['unmetered_upper_bytes'] + meter['eth_out'])
+    # Step 883: the new credential can only narrow the reviewed envelope.
+    # No new month, new financial evidence or usage bound is created here.
+    from .provider883 import TOKEN, restrict
+    if TOKEN in os.environ:
+        a = restrict(a, now)
     return a
