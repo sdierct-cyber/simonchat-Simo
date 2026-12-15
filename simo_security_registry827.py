@@ -46,6 +46,16 @@ def snapshot(auto, billing, identity=None):
     for key,(title,state,detail) in FEATURES.items():
         if key=='browser' and auto.get('auto781_enabled') is True:
             state='Pairing available — device unverified'
+            contact=auto.get('auto781_contact_state')
+            if contact=='recent_contact':
+                state='Recent authenticated browser contact — protection unverified'
+                detail='The paired credential recently contacted Simo and the threat lists were current at that check. This does not verify that navigation was blocked.'
+            elif contact=='contact_lists_unverified':
+                state='Recent browser contact — list freshness unverified'
+            elif contact=='paired_unverified':
+                state='Paired credential — no recent contact verified'
+            elif contact=='unpaired':
+                state='No active paired browser credential'
         if key=='identity':
             verified=identity_summary(identity)
             if verified is not None:state,detail=verified

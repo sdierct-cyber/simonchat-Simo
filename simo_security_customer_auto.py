@@ -117,7 +117,9 @@ def register_auto(app,allowed,current_email,get_user):
     def account():
         if not allowed() or not enabled(): raise Denied()
         email=current_email()
-        user=pilot_user(email) if session.get('verified_google_sub') else None
+        subject=session.get('verified_google_sub')
+        user=pilot_user(email) if isinstance(subject,str) and subject and subject==session.get('google_sub') else None
+        if user is not None and user['google_sub']!=subject:raise Denied()
         uid=user['id'] if user is not None else None
         if type(uid) is not int or uid<1:raise Denied()
         return email,uid
@@ -132,13 +134,19 @@ def register_auto(app,allowed,current_email,get_user):
     def page_context():
         if not enabled():return {'auto781_enabled':False}
         try:
-            account()
-            paths()
+            email,uid=account()
+            _,ledger=paths()
         except Exception:
             return {'auto781_enabled':False}
         if 'simo_auto781_csrf' not in session:
             session['simo_auto781_csrf']=secrets.token_urlsafe(32)
-        return {'auto781_enabled':True,'auto781_csrf':session['simo_auto781_csrf']}
+        result={'auto781_enabled':True,'auto781_csrf':session['simo_auto781_csrf']}
+        try:
+            from simo_security_browser_contact import status
+            result['auto781_contact_state']=status(ledger,email,uid,int(time.time()))['state']
+        except Exception:
+            result['auto781_contact_state']='unavailable'
+        return result
 
     @app.post('/api/simo-security/customer-auto/pair')
     def simo_auto_pair():

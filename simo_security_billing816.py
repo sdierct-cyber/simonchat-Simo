@@ -98,14 +98,29 @@ def apply_subscription(db,row,sub,prices,live,now):
     status,paid=subscription_state(sub,row,prices,live,now)
     db.execute('UPDATE accounts SET subscription=?,status=?,paid_until=?,checkout=NULL,checkout_url=NULL,checkout_expiry=0 WHERE uid=?',(value(sub,'id'),status,paid,row['uid']))
 
+def verify_account_binding(email,user,session):
+    """Checkout and portal require the verified subject of this exact account."""
+    try:
+        subject=session.get('verified_google_sub')
+        if (not isinstance(email,str) or not email or owner(email) or user is None
+            or type(user['id']) is not int or user['id']<1
+            or user['email']!=email or not isinstance(subject,str) or not subject
+            or subject!=session.get('google_sub') or subject!=user['google_sub']):
+            raise Unavailable()
+        return user['id']
+    except (KeyError,IndexError,TypeError,AttributeError):
+        raise Unavailable() from None
+
+
 def register_billing(app,current_email,get_user):
     import stripe
     from flask import jsonify, request, session
     def reply(data,status=200):
         r=jsonify(data);r.status_code=status;r.headers['Cache-Control']='no-store';return r
     def account():
-        email=current_email();user=get_user(email) if email and session.get('verified_google_sub') else None
-        if user is None or type(user['id']) is not int or user['id']<1 or owner(email): raise Unavailable()
+        email=current_email()
+        user=get_user(email) if email else None
+        verify_account_binding(email,user,session)
         cfg=config(allow_closed_live=True)
         if not permitted(email,cfg[0]): raise Unavailable()
         return email,user['id'],cfg
