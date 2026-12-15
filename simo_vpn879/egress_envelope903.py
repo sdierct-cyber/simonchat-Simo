@@ -49,7 +49,8 @@ def inspect(runner):
         check(item.get('family')=='netdev' and item.get('table')==TABLE)
     for item in (t,c,r):check(number(item.get('handle'))>0)
     check(c.get('name')==CHAIN and c.get('type')=='filter' and c.get('hook')=='egress'
-          and c.get('prio')==100 and c.get('policy')=='accept' and c.get('dev')=='eth0')
+          and c.get('prio')==100 and c.get('policy')=='accept')
+    check('dev' not in c or c['dev']=='eth0')
     check(set(c)<= {'family','table','name','handle','type','hook','prio','policy','dev'})
     check(r.get('chain')==CHAIN and set(r)<= {'family','table','chain','handle','expr'})
     expr=r['expr'];check(type(expr) is list and len(expr)==2 and set(expr[0])=={'limit'} and expr[1]=={'drop':None})
@@ -57,6 +58,22 @@ def inspect(runner):
     check(type(lim) is dict and set(lim)=={'rate','rate_unit','per','burst','burst_unit','inv'}
           and lim['per']=='second' and lim['inv'] is True)
     rate=_bytes(lim['rate'],lim['rate_unit']);burst=_bytes(lim['burst'],lim['burst_unit'])
+    if 'dev' not in c:
+        # nft 1.0.9 omits the device in JSON. Require the entire text table
+        # to agree with JSON, including the device and all three handles.
+        # Read JSON again to reject a changed snapshot. Unknown syntax fails closed.
+        raw=runner(['-a','list','table','netdev',TABLE])
+        pattern=(rf'table netdev {TABLE} \{{ # handle {t["handle"]} '
+                 rf'chain {CHAIN} \{{ # handle {c["handle"]} '
+                 r'type filter hook egress device "eth0" priority 100; policy accept; '
+                 r'limit rate over ([0-9]+) (bytes|kbytes|mbytes)/second burst '
+                 rf'([0-9]+) (bytes|kbytes|mbytes) drop # handle {r["handle"]} \}} \}}')
+        match=re.fullmatch(pattern,' '.join(raw.split()))
+        check(match is not None)
+        check(_bytes(int(match[1]),match[2])==rate and _bytes(int(match[3]),match[4])==burst)
+        after=json.loads(runner(['-j','-a','list','table','netdev',TABLE]),object_pairs_hook=unique)
+        check(after==doc)
+        c['dev']='eth0'
     return {'version':1,'fingerprint':hashlib.sha256(canonical(rows)).hexdigest(),
             'rate_bytes_per_second':rate,'burst_bytes':burst,'window_upper_bytes':envelope(rate,burst)}
 
