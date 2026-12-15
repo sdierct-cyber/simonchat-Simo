@@ -23,7 +23,8 @@ class Costs(unittest.TestCase):
     def test_future(self): self.assertRaises(ValueError,self.cost,age=-1)
     def test_missing(self):
         del os.environ['SIMO_NON_DO_FIXED_UPPER_CENTS881']
-        self.assertRaises(KeyError,self.cost)
+        with self.assertRaisesRegex(m.CostHold, "missing_non-do_bound"):
+            self.cost()
     def test_bad(self):
         for x in ['-1','NaN','1e2','']:
             self.data['month_to_date_usage']=x

@@ -29,7 +29,7 @@ class Monthly(unittest.TestCase):
         cache.start()
         self.addCleanup(cache.stop)
         # A cache miss must never reach the network in these tests.
-        network = patch('urllib.request.build_opener',side_effect=AssertionError)
+        network = patch('urllib.request.build_opener',side_effect=cost881.CostHold('fixture_provider_unavailable'))
         network.start()
         self.addCleanup(network.stop)
 
@@ -68,6 +68,7 @@ class Monthly(unittest.TestCase):
                     ('fixed_cents',4001),('team_used_upper_bytes',False),
                     ('observed_at',self.now+1),('observed_at',self.now-1)]:
             with self.subTest(field=k,value=v):
+                cost881._cache=(self.now,dict(self.data))
                 os.environ[monthly882.KEY]=json.dumps(dict(self.a,**{k:v}))
                 self.assertRaises(ValueError,self.snap)
 

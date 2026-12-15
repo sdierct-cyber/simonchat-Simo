@@ -44,14 +44,31 @@ def publish(path, ledger, policy, source, signer, lease, binding, *, clock=time.
     On any error withdraw the bundle; the existing kernel grant expires on its own.
     """
     path=Path(path)
+    reservation=None
+    publication_attempted=False
+    def remember(stamp, reserved):
+        nonlocal reservation
+        check(reservation is None)
+        reservation=(stamp,dict(reserved))
     try:
-        grant=make_grant(ledger,policy,source,signer,lease,binding,clock=clock)
+        grant=make_grant(ledger,policy,source,signer,lease,binding,clock=clock,on_reserved=remember)
         raw=pack(lease,grant)
         _,_,stamp,expiry,groups=unpack(raw,signer.public_key(),binding,int(clock()))
-        check(bool(groups));atomic(path,raw)
+        check(bool(groups))
+        # Even an atomic() error can occur AFTER os.replace exposed the file.
+        # Once publication is attempted, never cancel this reservation here.
+        publication_attempted=True
+        atomic(path,raw)
         return {'state':'published','stamp':stamp,'expires_at':expiry,'accounts':len(groups)}
     except Exception:
         path.unlink(missing_ok=True)
+        if reservation is not None and not publication_attempted:
+            try:
+                from .simo_growth873 import _cancel_unpublished
+                _cancel_unpublished(ledger,*reservation)
+            except Exception:
+                # Uncertain cancellation leaves the entire reservation spent.
+                pass
         return {'state':'hold','accounts':0}
 
 def endpoint(app, *, token_path, bundle_path, public_key, binding, enabled=False, clock=time.time):

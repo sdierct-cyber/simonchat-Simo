@@ -20,7 +20,7 @@ def unique(pairs):
         check(k not in out);out[k]=v
     return out
 
-def make_grant(path, policy, source, signer, lease, binding, *, clock=time.time):
+def make_grant(path, policy, source, signer, lease, binding, *, clock=time.time, on_reserved=None):
     """Use existing 834 lease and 873 live-account verifier; no independent billing ledger.
     `source` must return the existing 873 trusted source snapshot plus `roster`
     (the existing 837 private registered allocation entries). Source is called once.
@@ -44,7 +44,7 @@ def make_grant(path, policy, source, signer, lease, binding, *, clock=time.time)
         check((k,a) not in registered);registered.add((k,a));all_devices[addr]=uid
         if (k,a) in peers:approved[addr]=uid
     check(all_devices==devices and peers<=registered and len(approved)==len(peers))
-    result=from_source(path,policy,lambda:{**snap,'devices':approved,'subnet':binding['subnet']},clock)
+    result=from_source(path,policy,lambda:{**snap,'devices':approved,'subnet':binding['subnet']},clock,on_reserved=on_reserved)
     end=int(clock()); expires=min(deadline,result.get('expires',0))
     check(end<expires<=end+MAX_TTL and result.get('decision')!='hold')
     grants=result['bytes']; check(type(grants) is dict)
