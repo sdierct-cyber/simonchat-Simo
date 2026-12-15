@@ -4,7 +4,7 @@ SIMO_VPN_MONTH882 is private JSON reviewed for this UTC month. Use actual
 accrued allowance rounded down, never the projected end-of-month pool.
 The usage bounds must cover all pre-meter egress, other workloads and
 unmetered traffic for the entire period. Invalidate before changing team,
-plan, gateway or expenses. No automatic rollover or fabricated observations.
+plan, gateway or expenses. A private monthly file can be selected automatically. Never reuse prior bounds.
 """
 import os
 import json
@@ -13,11 +13,26 @@ from .simo_vpn_budget869 import check, number
 
 KEY = 'SIMO_VPN_MONTH882'
 
+def _policy_text(meter):
+    """Preserve inline JSON. File mode requires separate review for each UTC month."""
+    raw = os.environ[KEY]
+    if raw != 'reviewed-file':
+        return raw
+    # meter_payload has already bound month to the current UTC clock.
+    from .provider883 import TOKEN
+    check(bool(os.environ.get(TOKEN)))
+    from .gateway_publish877 import read
+    from .vpn_worker import private_path
+    state = private_path(os.environ['SIMO_VPN_STATE879'], True)
+    check(state.resolve() == state)
+    path = state / ('reviewed-' + meter['month'] + '.json')
+    return read(path, 4096).decode('utf-8')
+
 def limits(meter, now):
     from .activation880 import ANCHOR_FIELDS
     from .gateway_publish877 import unique_object
     meter_payload(meter, now)
-    raw = os.environ[KEY]
+    raw = _policy_text(meter)
     check(len(raw) <= 4096)
     a = json.loads(raw, object_pairs_hook=unique_object)
     check(type(a) is dict)
