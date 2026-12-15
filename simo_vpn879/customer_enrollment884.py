@@ -181,7 +181,9 @@ def register(app,allowed,current_email,get_user):
             else:abort(400)
             try:change(email,subject,get_user,action,request.form.get('public_key'));return redirect('/simo-security/vpn',code=303)
             except Exception:error='Change not confirmed. Check your subscription, device key and available capacity, then try again.'
-        r=make_response(render_template('simo_vpn884.html',vpn=view(email,subject,get_user),csrf=token,error=error),409 if error else 200)
+        from .suite_margin import owner_preview
+        preview=owner_preview(email,subject,get_user)
+        r=make_response(render_template('simo_vpn884.html',preview=preview,vpn=view(email,subject,get_user),csrf=token,error=error),409 if error else 200)
         r.headers.update({'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
         return r
     return enabled

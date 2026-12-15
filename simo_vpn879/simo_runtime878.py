@@ -38,6 +38,10 @@ def run(c, *, clock=time.time, subscription_reader=None, settlement_reader=None,
         reader=settlement_reader or settlement(os.environ.get('SIMO_VPN_STRIPE_READ_KEY',''),reserve_cents=reserve)
         devices={x['address']:x['enrollment']['uid'] for x in roster}
         snapshot={**s,'roster':roster,'rows':[x['enrollment'] for x in roster],'devices':devices,'lookup':lookup,'retrieve':retrieve,'settled':reader,'subnet':binding['subnet'],'account_cap':number(c['account_cap']),'block':number(c['block'])}
+        if os.getenv('SIMO_VPN_PAID880')=='true' or 'SIMO_SUITE_COSTS' in os.environ:
+            def suite_read(sub):
+                return issuer.stripe_read(os.environ['SIMO_VPN_STRIPE_READ_KEY'],sub)
+            snapshot['suite_retrieve']=subscription_reader or suite_read
         return delivery.publish(state/'gateway-quota.json',ledger,policy,lambda:snapshot,signer,lease,binding,clock=wall)
     return issuer.publisher(c,retrieve=subscription_reader,account_lookup=account_lookup,wall=clock,quota_publish=publish)
 

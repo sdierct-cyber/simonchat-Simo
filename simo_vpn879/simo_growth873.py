@@ -45,7 +45,7 @@ def settle(path, stamp, totals, now):
             db.execute('UPDATE charges SET final=? WHERE stamp=? AND uid=?',(actual,stamp,uid))
 
 def propose(path, policy, *, now, stamp, accounts, devices, included, used,
-            account_cap, block, meter, complete, subnet="10.77.84.0/24", included_start=False, all_transfer_billed=False, startup_included=False):
+            account_cap, block, meter, complete, subnet="10.77.84.0/24", included_start=False, all_transfer_billed=False, startup_included=False, suite_room=None):
     """Trusted complete inputs only. Standalone shadow DB, one gateway per pool.
     included/used are provider bytes. account_cap/block are inner bytes.
     Reserve the whole current month's inner usage PLUS provider usage to
@@ -76,6 +76,10 @@ def propose(path, policy, *, now, stamp, accounts, devices, included, used,
         check(policy.fixed_cents >= 4000 and account_cap <= 40_000_000_000)
         check(used >= number(meter['eth_out']))
     budget,room=policy.allowance(sum(accounts.values()))
+    if suite_room is not None:
+        check(type(suite_room) is int and not startup_included)
+        room=min(room,suite_room)
+        budget=min(budget,max(0,room))
     check(number(policy.reserve_bytes)>0)
     check(policy.margin_bps>=7000 and policy.share_bps<=1500 and policy.ceiling_cents<=5000)
     check(number(policy.reserve_bytes)>=200*GIB)
@@ -204,7 +208,23 @@ def from_source(path,policy,source,clock):
         approved = set(s['devices'].values())
         rows = [r for r in s['rows'] if r['uid'] in approved]
         check(len(rows)==len(approved) and {r['uid'] for r in rows}==approved)
-        accounts=paid_accounts(rows,s['lookup'],s['retrieve'],s['settled'],now)
+        from functools import lru_cache
+        verified_subs={}
+        def retrieve(sub):
+            if sub not in verified_subs:
+                verified_subs[sub]=s['retrieve'](sub)
+            return verified_subs[sub]
+        settled=lru_cache(maxsize=100)(s['settled']) if callable(s['settled']) else s['settled']
+        accounts=paid_accounts(rows,s['lookup'],retrieve,settled,now)
+        suite_room=None
+        if os.getenv('SIMO_VPN_PAID880')=='true' or 'SIMO_SUITE_COSTS' in os.environ:
+            from .suite_margin import reconcile
+            def suite_subscription(sub):
+                # Preserve the existing signed gateway's per-device lookup limit.
+                if sub in verified_subs:
+                    return verified_subs[sub]
+                return s['suite_retrieve'](sub)
+            suite_room=reconcile(policy,now,accounts,suite_subscription,settled,s['lookup'])['room_cents']
         end=int(clock())
         check(0<=end-s['cost_stamp']<=60)
         all_billed=s.get('all_transfer_billed888',False)
@@ -212,10 +232,12 @@ def from_source(path,policy,source,clock):
         check(s['included']==0 if all_billed else s['included']>0)
         startup=s.get('startup_included889',False)
         check(type(startup) is bool)
+        if suite_room is not None:
+            startup=False
         if startup:
             check(os.environ.get('SIMO_VPN_STARTUP_INCLUDED889')=='true' and not all_billed)
         return propose(path,policy,now=end,accounts=accounts,included_start=True,
-                       all_transfer_billed=all_billed,startup_included=startup,**{
+                       all_transfer_billed=all_billed,startup_included=startup,suite_room=suite_room,**{
             k:s[k] for k in ('stamp','devices','included','used','account_cap','block','meter','complete')}, subnet=s['subnet'])
     except Exception:
         return dict(traffic_enforced=False,bytes={},candidate=None,decision='hold')
