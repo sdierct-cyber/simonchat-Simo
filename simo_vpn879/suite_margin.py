@@ -64,6 +64,12 @@ def ledger(path, now):
 
 def reconcile(policy, now, enrolled, read_subscription, read_net, lookup, clock=time.monotonic):
     """Only reduce the existing VPN budget. Never confer device rights from suite receipts."""
+    check(bool(enrolled))
+    return _reconcile(policy, now, enrolled, read_subscription, read_net, lookup, clock)
+
+
+def _reconcile(policy, now, enrolled, read_subscription, read_net, lookup, clock=time.monotonic):
+    """Shared accounting reader; None is reserved for non-authorizing reports."""
     import simo_security_billing816 as billing
     import re
     start=clock()
@@ -100,8 +106,35 @@ def reconcile(policy, now, enrolled, read_subscription, read_net, lookup, clock=
         records.append((uid,sub,inv['id'],amount,available,months))
         known[uid]=available//months
     check(0<=clock()-start<35 and ledger(path,now)==rows)
-    check(enrolled and all(known.get(k)==v for k,v in enrolled.items()))
+    if enrolled is not None:
+        check(enrolled and all(known.get(k)==v for k,v in enrolled.items()))
     return totals(records,policy.fixed_cents,policy.other_cost_cents+extras)
+
+
+def report893(policy, now, read_subscription, read_net, lookup, clock=time.monotonic):
+    """Read-only accounting estimate, even with zero enrolled VPN customers.
+
+    Not a calendar-month cash ledger, a bandwidth allowance or an authorization.
+    Caller supplies reviewed costs and a separate current Stripe loss reserve.
+    """
+    return _reconcile(policy, now, None, read_subscription, read_net, lookup, clock)
+
+
+def report_summary893(report, now):
+    """Reject stale, cross-month, partial or internally inconsistent reports."""
+    from .simo_growth873 import month
+    check(type(report) is dict and report.get('state')=='reviewed_estimate')
+    check(report.get('month')==month(now) and 0<=now-number(report['observed_at'])<=1050)
+    m=report['totals']
+    fields={'gross_cents','available_receipts_cents','deductions_cents','expenses_cents','protected_cents','room_cents','meets_target','paid'}
+    check(type(m) is dict and set(m)==fields and number(m['paid'],100)>=0)
+    expected=model(m['gross_cents'],m['available_receipts_cents'],m['expenses_cents'],0)
+    check(all(type(m[k]) is type(v) and m[k]==v for k,v in expected.items()))
+    check(bool(m['paid'])==bool(m['gross_cents']))
+    dollars=lambda c: ('-' if c<0 else '')+'$'+format(abs(c)/100,'.2f')
+    return ('%d verified paying accounts; monthly equivalent receipts %s; reviewed expenses/reserves %s; '
+            'room after 70%% target %s. Excludes unverified transfer costs; not authorization.' %
+            (m['paid'],dollars(m['available_receipts_cents']),dollars(m['expenses_cents']),dollars(m['room_cents'])))
 
 
 def readiness():
@@ -110,7 +143,8 @@ def readiness():
     from .simo_meter_common878 import meter_payload
     from .vpn_worker import private_path
     result={'meter':'Unverified','billing':'Unverified','costs':'Missing or out of date',
-            'limits':'Configured, pending verification' if os.getenv('SIMO_VPN_MONTH882') else 'Missing'}
+            'limits':'Configured, pending verification' if os.getenv('SIMO_VPN_MONTH882') else 'Missing',
+            'report893':'Pending or unavailable; no financial authorization'}
     now=int(time.time())
     try:
         reviewed_costs(os.environ[KEY],now)
@@ -128,6 +162,10 @@ def readiness():
         if state=='within_provisional_limit':
             check(0<=now-number(watch['provider_generated_at'])<=86400)
             result['billing']='Last check within limit'
+            try:
+                result['report893']=report_summary893(watch['suite893'],now)
+            except Exception:
+                pass
         elif state=='billing_data_over_24h_old':
             result['billing']='Waiting for fresh provider data'
         elif state=='over_budget':
