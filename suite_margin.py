@@ -27,8 +27,17 @@ def reviewed_costs(raw, now):
     from .simo_growth873 import month
     check(isinstance(raw,str) and len(raw)<=2048)
     data = json.loads(raw,object_pairs_hook=unique_object)
-    check(type(data) is dict and set(data)==CATEGORIES | {'month','reviewed'})
-    check(data['reviewed'] is True and data['month']==month(now))
+    check(type(data) is dict)
+    # Standing policy is an explicit owner-approved expense ceiling, not
+    # automatically rolled historical actuals. Until separate paid services
+    # are approved, only a zero incremental-cost standing policy is supported.
+    if data.get('month') == 'standing':
+        check(set(data)==CATEGORIES | {'month','reviewed','no_new_paid_services'})
+        check(data['reviewed'] is True and data['no_new_paid_services'] is True)
+        check(all(number(data[k]) == 0 for k in CATEGORIES))
+    else:
+        check(set(data)==CATEGORIES | {'month','reviewed'})
+        check(data['reviewed'] is True and data['month']==month(now))
     return number(sum(number(data[k]) for k in CATEGORIES))
 
 
@@ -144,11 +153,23 @@ def readiness():
     from .vpn_worker import private_path
     result={'meter':'Unverified','billing':'Unverified','costs':'Missing or out of date',
             'limits':'Configured, pending verification' if os.getenv('SIMO_VPN_MONTH882') else 'Missing',
-            'report893':'Pending or unavailable; no financial authorization'}
+            'report893':'Pending or unavailable; no financial authorization',
+            'invoice901':'No current itemized preview',
+            'standing901':'Not selected; existing authorization rules unchanged'}
     now=int(time.time())
+    from .standing901 import configured, terms, KEY as STANDING
+    if configured():
+        try:
+            terms(os.environ[STANDING],now)
+            result['standing901']='Standing bounds configured; live validation and authorization required'
+        except Exception:
+            result['standing901']='HOLD — standing bounds missing or invalid'
     try:
         reviewed_costs(os.environ[KEY],now)
-        result['costs']='Current month configured'
+        if json.loads(os.environ[KEY])['month']=='standing':
+            result['costs']='Standing zero-additional-expense ceiling; new paid services require review'
+        else:
+            result['costs']='Current month configured'
     except Exception:
         pass
     try:
@@ -159,6 +180,17 @@ def readiness():
         watch=json.loads(read(root/'billing-watch.json',2048),object_pairs_hook=unique_object)
         check(0<=now-number(watch['attempted_at'])<=1050)
         state=watch['cost_check']
+        try:
+            from .simo_growth873 import month
+            invoice=watch['invoice899']
+            check(invoice['state']=='observed_preview' and invoice['month']==month(now))
+            check(0<=now-number(invoice['observed_at'])<=1050)
+            fmt=lambda n: '$'+format(number(n)/100,'.2f')
+            result['invoice901']='Hosting/other '+fmt(invoice['non_transfer_cents'])+'; bandwidth '+fmt(invoice['bandwidth_cents'])+'; credits excluded '+fmt(invoice['credits_ignored_cents'])+'. Preview only.'
+            if invoice.get('unexpected_products901') is True:
+                result['invoice901']+=' Unexpected expense category; review required.'
+        except Exception:
+            pass
         if state=='within_provisional_limit':
             check(0<=now-number(watch['provider_generated_at'])<=86400)
             result['billing']='Last check within limit'
