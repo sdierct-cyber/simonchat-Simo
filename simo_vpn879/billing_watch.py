@@ -29,7 +29,69 @@ def _probe(now):
         return cost881._reason(exc), None
 
 
-def _suite893(root, now, provider_stamp, *, clock=time.time):
+def _invoice_split899(data, now):
+    """Observed daily preview, not a complete or real-time provider cost bound.
+    Ignore discounts; unknown positive charges are conservatively non-transfer.
+    No authorization path uses this reporting estimate.
+    """
+    import re
+    from decimal import Decimal, ROUND_CEILING
+    from datetime import datetime, timezone
+    if type(data) is not dict:
+        raise ValueError('Invalid invoice preview')
+    rows = data['invoice_items']
+    pages = data.get('links', {}).get('pages', {})
+    total = data['meta']['total']
+    if (type(rows) is not list or type(total) is not int or
+            not 0 < len(rows) == total <= 200 or pages.get('next')):
+        raise ValueError('Incomplete invoice preview')
+    month = datetime.fromtimestamp(now, timezone.utc).strftime('%Y-%m')
+    fixed = bandwidth = credits = Decimal(0)
+    for row in rows:
+        amount = row['amount']
+        product = row['product']
+        if (type(amount) is not str or not re.fullmatch(r'-?[0-9]{1,10}(?:\.[0-9]{1,12})?', amount)
+                or type(product) is not str or not product):
+            raise ValueError('Invalid invoice line')
+        value = Decimal(amount)
+        if value < 0:
+            credits -= value
+            continue
+        start = datetime.fromisoformat(row['start_time'].replace('Z', '+00:00'))
+        end = datetime.fromisoformat(row['end_time'].replace('Z', '+00:00'))
+        if (start.utcoffset() is None or end.utcoffset() is None or
+                start.astimezone(timezone.utc).strftime('%Y-%m') != month or
+                not start.timestamp() <= end.timestamp() <= now):
+            raise ValueError('Unverified invoice period')
+        if product == 'Bandwidth':
+            bandwidth += value
+        else:
+            fixed += value
+    cents = lambda v: int((v*100).to_integral_value(rounding=ROUND_CEILING))
+    return dict(state='observed_preview', month=month, observed_at=now,
+                non_transfer_cents=cents(fixed), bandwidth_cents=cents(bandwidth),
+                credits_ignored_cents=cents(credits))
+
+
+def _invoice899(now):
+    import urllib.request
+    from .gateway_publish877 import unique_object
+    url = 'https://api.digitalocean.com/v2/customers/my/invoices/preview?per_page=200'
+    key = os.environ['SIMO_DO_BALANCE_TOKEN881']
+    if not key or not key.isprintable() or key.strip() != key:
+        raise ValueError('Missing read credential')
+    req = urllib.request.Request(url, headers={'Authorization':'Bearer '+key,'Accept':'application/json'})
+    client = urllib.request.build_opener(urllib.request.ProxyHandler({}), cost881.NoRedirect())
+    with client.open(req, timeout=5) as r:
+        if r.status != 200 or r.geturl() != url or r.headers.get_content_type() != 'application/json':
+            raise ValueError('Invalid invoice response')
+        raw = r.read(1048577)
+        if not 0 < len(raw) <= 1048576:
+            raise ValueError('Invalid invoice size')
+        return _invoice_split899(json.loads(raw,object_pairs_hook=unique_object), int(time.time()))
+
+
+def _suite893(root, now, provider_stamp, *, clock=time.time, invoice=None):
     """Independent owner reporting only; never used to issue a signed lease."""
     from .simo_vpn_budget869 import Policy, GIB, check, number
     from .simo_growth873 import month
@@ -52,7 +114,15 @@ def _suite893(root, now, provider_stamp, *, clock=time.time):
         get=lookup(base['users_db'])
         # Account-wide negative movements are conservative (can double count).
         loss=number(losses(secret,now))
-        terms_policy=Policy(terms['fixed_cents'],number(terms['other_cost_cents']+loss),5000,200*GIB)
+        fixed = terms['fixed_cents']
+        extra = number(terms['other_cost_cents']+loss)
+        if invoice is not None and invoice.get('state') == 'observed_preview':
+            check(invoice['month'] == month(now))
+            bound = int(os.environ['SIMO_NON_DO_FIXED_UPPER_CENTS881'])
+            check(bound > 0)
+            fixed = max(fixed, number(bound+invoice['non_transfer_cents']))
+            extra = number(extra+number(invoice['bandwidth_cents']))
+        terms_policy=Policy(fixed,extra,5000,200*GIB)
         settled=settlement(secret,reserve_cents=terms['invoice_reserve_cents'])
         totals=report893(terms_policy,now,lambda sub:stripe_read(secret,sub),settled,get)
         end=int(clock())
@@ -94,9 +164,15 @@ def _check(root, clock=time.time):
         # Preserve the original billing result even if suite reporting fails.
         # Commit the existing result before the optional second read-only stage.
         atomic(target, json.dumps(record).encode())
+        # Existing report and original budget hold are retained if the preview
+        # is unavailable. The preview is never an authorization or usage limit.
+        try:
+            record['invoice899'] = _invoice899(now)
+        except Exception:
+            record['invoice899'] = {'state':'hold'}
         if result == 'within_provisional_limit':
             try:
-                record['suite893'] = _suite893(root, now, stamp, clock=clock)
+                record['suite893'] = _suite893(root, now, stamp, clock=clock, invoice=record['invoice899'])
             except Exception:
                 record['suite893'] = {'state':'hold'}
         else:
@@ -106,6 +182,11 @@ def _check(root, clock=time.time):
         if any(record[k] != old.get(k) for k in keys):
             print('SIMO VPN billing watch', json.dumps({k:record[k] for k in keys}),
                   'traffic authorization unchanged', flush=True)
+        prev_invoice=old.get('invoice899',{})
+        keys899=('state','month','non_transfer_cents','bandwidth_cents','credits_ignored_cents')
+        if any(record['invoice899'].get(k)!=prev_invoice.get(k) for k in keys899):
+            print('SIMO invoice 899:',json.dumps({k:record['invoice899'].get(k) for k in keys899}),
+                  'preview only; traffic authorization unchanged',flush=True)
         if record['suite893']['state'] != old.get('suite893',{}).get('state'):
             print('SIMO suite 893: '+record['suite893']['state']+'; traffic authorization unchanged',flush=True)
 
