@@ -30,10 +30,6 @@ class GuardianAuth:
         service=self.factory()
         service.account(email,subject,paid=paid)
         return service,email,subject
-    def access(self, session):
-        service,email,subject=self.account(session)
-        service.guardian_access(email,subject)
-        return service,email,subject
     def ledger(self, service): return Ledger(service.path,clock=self.clock)
     def clear(self, session):
         # Revoke even if the account no longer has a paid entitlement.
@@ -45,7 +41,7 @@ class GuardianAuth:
             service=self.factory()
             self.ledger(service).revoke(subject)
     def start(self, session):
-        service,email,subject=self.access(session)
+        service,email,subject=self.account(session,paid=True)
         service.admit()
         self.clear(session)
         state=reauth.begin(session,now=self.now())
@@ -53,7 +49,7 @@ class GuardianAuth:
         except Exception:session.pop(PENDING,None);raise
         return {'state':state,'claims':CLAIM_REQUEST,'prompt':'select_account','login_hint':email}
     def accept(self, session, state, authorize_access_token):
-        service,email,subject=self.access(session)
+        service,email,subject=self.account(session,paid=True)
         try:
             pending=reauth.consume(session,state,now=self.now())
             ledger=self.ledger(service)
@@ -137,7 +133,7 @@ def register(app,oauth,account_lookup,audience):
     def family823_navigation():
         visible=False
         if enabled() and request.endpoint=='simo_security_customer' and request.host=='simonchat.ai':
-            try:auth.access(session);visible=True
+            try:auth.account(session,paid=True);visible=True
             except Exception:pass
         return {'family823_visible':visible}
     register_guardian_api(app,factory,lambda:auth.resolve(session))
