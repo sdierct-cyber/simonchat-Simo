@@ -40,6 +40,29 @@ class EnvelopeTests(unittest.TestCase):
                      lambda d:d['nftables'].append(copy.deepcopy(d['nftables'][2]))):
             doc=copy.deepcopy(self.doc);edit(doc)
             with self.assertRaises(ValueError):e.inspect(read(doc))
+    def legacy_snapshot(self):
+        doc=copy.deepcopy(self.doc);del doc['nftables'][1]['chain']['dev']
+        doc['nftables'][1]['chain']['handle']=1
+        doc['nftables'][2]['rule']['handle']=2
+        doc['nftables'].insert(0,{'metainfo':{'version':'1.0.9','release_name':'Old Doc Yak #3','json_schema_version':1}})
+        raw='table netdev simo_egress903 { # handle 1\n chain public_out { # handle 1\n type filter hook egress device "eth0" priority 100; policy accept;\n limit rate over 64 kbytes/second burst 64 kbytes drop # handle 2\n }\n}'
+        return doc,raw
+    def test_actual_gateway_json_and_text(self):
+        doc,raw=self.legacy_snapshot();runner=Mock(side_effect=[json.dumps(doc),raw,json.dumps(doc)])
+        got=e.inspect(runner)
+        doc['nftables'][2]['chain']['dev']='eth0'
+        self.assertEqual(got,e.inspect(read(doc)))
+        self.assertEqual(runner.call_count,3)
+    def test_missing_device_with_wrong_text_denied(self):
+        doc,raw=self.legacy_snapshot()
+        for bad in (raw.replace('eth0','eth1'),raw.replace('64 kbytes/second','65 kbytes/second'),raw.replace('drop # handle 2','drop # handle 3'),raw.replace('policy accept;','policy accept; counter')):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):e.inspect(Mock(side_effect=[json.dumps(doc),bad]))
+    def test_changed_json_after_text_denied(self):
+        doc,raw=self.legacy_snapshot();new=copy.deepcopy(doc);new['nftables'][3]['rule']['handle']=9
+        with self.assertRaises(ValueError):e.inspect(Mock(side_effect=[json.dumps(doc),raw,json.dumps(new)]))
+    def test_missing_device_and_missing_text_denied(self):
+        doc,_=self.legacy_snapshot()
+        with self.assertRaises(ValueError):e.inspect(Mock(side_effect=[json.dumps(doc),'']))
     def test_recreated_rule_changes_fingerprint(self):
         doc=copy.deepcopy(self.doc);doc['nftables'][2]['rule']['handle']=8
         self.assertNotEqual(self.guard,e.inspect(read(doc)))
