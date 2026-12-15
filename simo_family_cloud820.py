@@ -82,16 +82,6 @@ class FamilyCloud:
             raise GuardianDenied('Subscription access unavailable.')
         return user['id']
 
-    def guardian_access(self, email, subject):
-        """An expired subscriber can reauthenticate only to manage an existing family."""
-        uid = self.account(email, subject, paid=False)
-        user = self.lookup(email)
-        if not user or user.get('id') != uid or user.get('google_sub') != subject:
-            raise GuardianDenied('Account binding unavailable.')
-        if not self.entitlement(email, user) and self.find_family(uid, email, subject) is None:
-            raise GuardianDenied('Subscription access unavailable.')
-        return uid
-
     def guardian(self, email, identity, *, fresh=False, paid=True):
         now = int(self.clock())
         issuer, subject = _identity(identity, now, fresh)
@@ -113,19 +103,9 @@ class FamilyCloud:
         if set(data)!=fields[action]:
             raise ValueError('Invalid fields.')
         # Guardians can revoke credentials or pending enrollment after subscription loss.
-        uid,subject = self.guardian(email,identity,fresh=True,paid=action not in ('view','cancel','revoke'))
+        uid,subject = self.guardian(email,identity,fresh=True,paid=action not in ('cancel','revoke'))
         service = AtomicHealthLab(self.path,lambda: identity,self.clock)
         family = self.find_family(uid,email,subject)
-        if action == 'view':
-            self.guardian_access(email, subject)
-            user = self.lookup(email)
-            if not user or user.get('id') != uid or user.get('google_sub') != subject:
-                raise GuardianDenied('Account binding unavailable.')
-            if not self.entitlement(email, user):
-                # Only the bound guardian can see and revoke existing device IDs.
-                # Do not expose policy contents or permit new enrollment.
-                return {'family_created':True,'revocation_only':True,
-                        'devices':service.health(family),'enforcement_verified':False}
         if action == 'create':
             if data['adult_attestation'] is not True:
                 raise GuardianDenied('Adult guardian consent required.')
