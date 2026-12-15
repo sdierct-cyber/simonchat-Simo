@@ -15,12 +15,32 @@ APP_ID=781031
 class Denied(Exception): pass
 class Limited(Exception): pass
 
+def ledger_path():
+    ledger=Path(os.environ.get('SIMO_SECURITY_CUSTOMER_AUTO_DB_PATH',''))
+    intel=Path(os.environ.get('SIMO_SECURITY_INTEL_DB_PATH',''))
+    if (not ledger.is_absolute() or ledger.name!='simo-security-customer-auto.db'
+        or not ledger.parent.is_dir() or ledger.resolve()!=ledger or ledger.is_symlink()
+        or ledger.resolve()==intel.resolve()
+        or (ledger.exists() and (not ledger.is_file() or ledger.stat().st_nlink!=1))):
+        raise ValueError('Ledger unavailable')
+    return ledger
+
+
 def paths():
     intel=Path(os.environ.get('SIMO_SECURITY_INTEL_DB_PATH',''))
-    ledger=Path(os.environ.get('SIMO_SECURITY_CUSTOMER_AUTO_DB_PATH',''))
     if not intel.is_absolute() or not intel.is_file() or intel.is_symlink(): raise ValueError('Intelligence unavailable')
-    if not ledger.is_absolute() or ledger.name!='simo-security-customer-auto.db' or not ledger.parent.is_dir() or ledger.is_symlink() or ledger.resolve()==intel.resolve(): raise ValueError('Ledger unavailable')
-    return intel,ledger
+    return intel,ledger_path()
+
+
+def verified_account(email,session,lookup):
+    # SQLite Row, as returned by the production account lookup, is supported.
+    subject=session.get('verified_google_sub')
+    if not isinstance(email,str) or not email or not isinstance(subject,str) or not subject or subject!=session.get('google_sub'):
+        raise Denied()
+    user=lookup(email)
+    if user is None or user['google_sub']!=subject or type(user['id']) is not int or user['id']<1:
+        raise Denied()
+    return email,user['id'],user
 
 @contextmanager
 def ledger_db(path,create=False):
@@ -62,7 +82,10 @@ def issue(path,email,uid,now):
     return token
 
 def revoke(path,email,uid):
-    with ledger_db(path) as db: db.execute('DELETE FROM devices WHERE email=? AND uid=?',(email,uid))
+    with ledger_db(path) as db:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='simo_browser_contact'").fetchone():
+            db.execute('DELETE FROM simo_browser_contact WHERE digest IN (SELECT digest FROM devices WHERE email=? AND uid=?)',(email,uid))
+        db.execute('DELETE FROM devices WHERE email=? AND uid=?',(email,uid))
 
 def authorize(path,token,get_user,now):
     if not isinstance(token,str) or not TOKEN.fullmatch(token): raise Denied()
@@ -114,14 +137,13 @@ def register_auto(app,allowed,current_email,get_user):
         user=get_user(email)
         return user if entitled(email,user) else None
 
-    def account():
-        if not allowed() or not enabled(): raise Denied()
-        email=current_email()
-        subject=session.get('verified_google_sub')
-        user=pilot_user(email) if isinstance(subject,str) and subject and subject==session.get('google_sub') else None
-        if user is not None and user['google_sub']!=subject:raise Denied()
-        uid=user['id'] if user is not None else None
-        if type(uid) is not int or uid<1:raise Denied()
+    def account(*, disconnect_only=False):
+        if not allowed(): raise Denied()
+        email,uid,user=verified_account(current_email(),session,get_user)
+        # Withdrawal remains available when a subscription expires, or the
+        # browser service is paused. Neither route grants new device rights.
+        if not disconnect_only and (not enabled() or not entitled(email,user)):
+            raise Denied()
         return email,uid
 
     def csrf():
@@ -132,20 +154,25 @@ def register_auto(app,allowed,current_email,get_user):
 
     # Render a per-session CSRF token only on the signed-in security page.
     def page_context():
-        if not enabled():return {'auto781_enabled':False}
+        result={'auto781_enabled':False,'auto781_manage':False}
         try:
-            email,uid=account()
-            _,ledger=paths()
-        except Exception:
-            return {'auto781_enabled':False}
-        if 'simo_auto781_csrf' not in session:
-            session['simo_auto781_csrf']=secrets.token_urlsafe(32)
-        result={'auto781_enabled':True,'auto781_csrf':session['simo_auto781_csrf']}
-        try:
+            email,uid=account(disconnect_only=True)
+            ledger=ledger_path()
             from simo_security_browser_contact import status
-            result['auto781_contact_state']=status(ledger,email,uid,int(time.time()))['state']
+            state=status(ledger,email,uid,int(time.time()))['state']
+            result['auto781_contact_state']=state
+            result['auto781_manage']=state in ('recent_contact','contact_lists_unverified','paired_unverified')
+            try:
+                account()
+                paths()
+                result['auto781_enabled']=True
+            except Exception:pass
+            if result['auto781_enabled'] or result['auto781_manage']:
+                if 'simo_auto781_csrf' not in session:
+                    session['simo_auto781_csrf']=secrets.token_urlsafe(32)
+                result['auto781_csrf']=session['simo_auto781_csrf']
         except Exception:
-            result['auto781_contact_state']='unavailable'
+            pass
         return result
 
     @app.post('/api/simo-security/customer-auto/pair')
@@ -163,9 +190,9 @@ def register_auto(app,allowed,current_email,get_user):
     @app.post('/api/simo-security/customer-auto/revoke')
     def simo_auto_revoke():
         try:
-            email,uid=account()
+            email,uid=account(disconnect_only=True)
             csrf()
-            _,ledger=paths()
+            ledger=ledger_path()
             revoke(ledger,email,uid)
             return reply({'state':'revoked'})
         except Denied:return reply({'state':'unavailable'},403)

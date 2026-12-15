@@ -13,9 +13,10 @@ import unittest
 ROOT=Path(__file__).resolve().parent
 OFFLINE=(
     'test_simo_checkout_guard858','test_simo_commercial_activation',
-    'test_simo_billing_binding903','test_simo_family_release903',
+    'test_simo_billing_binding903','test_simo_family_release903','test_simo_family_live904',
     'test_simo_customer_navigation903',
     'test_simo_identity863','test_simo_identity864','test_simo_security_browser_contact',
+    'test_simo_browser_lifecycle904','test_simo_billing_refresh904',
 )
 
 
@@ -60,7 +61,7 @@ def child(kind):
         print('PASS: isolated application startup and customer-route checks')
     else:
         modules=['simo_vpn879.'+p.stem for p in sorted((ROOT/'simo_vpn879').glob('test_*.py'))]+list(OFFLINE)
-        if kind=='full':modules.append('test_simo_identity865')
+        if kind=='full':modules.extend(('test_simo_identity865','test_simo_browser_routes904','test_simo_billing_refresh_routes904'))
         suite=unittest.defaultTestLoader.loadTestsFromNames(modules)
         result=unittest.TextTestRunner(verbosity=2).run(suite)
         ok=result.wasSuccessful() and not result.skipped and result.testsRun>0

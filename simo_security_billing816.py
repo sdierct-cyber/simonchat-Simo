@@ -112,6 +112,57 @@ def verify_account_binding(email,user,session):
         raise Unavailable() from None
 
 
+class RefreshLimited(Exception): pass
+
+
+def reserve_refresh(db, uid, now):
+    """Separate persistent read budget: pausing sales never disables recovery.
+    At most one refresh/account/minute and 1000 across accounts/UTC day.
+    Commit before the provider call, including calls which later fail.
+    """
+    if not db.in_transaction or type(uid) is not int or uid<1 or type(now) is not int or now<0:
+        raise Unavailable()
+    db.execute('CREATE TABLE IF NOT EXISTS billing904_refresh (scope TEXT PRIMARY KEY, stamp INTEGER NOT NULL, count INTEGER NOT NULL)')
+    last=db.execute("SELECT stamp,count FROM billing904_refresh WHERE scope='global'").fetchone()
+    if last and now<last[0]:raise RefreshLimited()
+    count=last[1] if last and now//86400==last[0]//86400 else 0
+    row=db.execute('SELECT stamp FROM billing904_refresh WHERE scope=?',(f'a:{uid}',)).fetchone()
+    if count>=1000 or (row and now-row[0]<60):raise RefreshLimited()
+    db.execute("DELETE FROM billing904_refresh WHERE scope!='global' AND stamp<?",(now-86400,))
+    for scope,n in (('global',count+1),(f'a:{uid}',1)):
+        db.execute('INSERT INTO billing904_refresh VALUES (?,?,?) ON CONFLICT(scope) DO UPDATE SET stamp=excluded.stamp,count=excluded.count',(scope,now,n))
+
+
+def refresh_subscription(db,row,prices,live,now,retrieve_checkout,retrieve_subscription):
+    """Reconcile a locally bound subscription or recorded checkout only.
+    Read current provider state under the same transaction as webhook handling.
+    No creation, charge, client-provided Stripe IDs, or return-URL proof.
+    """
+    if not db.in_transaction or not row['customer']:raise Unavailable()
+    sid=row['subscription']
+    if row['checkout']:
+        co=retrieve_checkout(row['checkout'])
+        meta=value(co,'metadata',{}) or {}
+        if (value(co,'id')!=row['checkout'] or value(co,'livemode') is not live
+            or value(co,'mode')!='subscription' or value(co,'customer')!=row['customer']
+            or value(co,'client_reference_id')!=row['binding']
+            or value(meta,'simo_product')!='security_plus'
+            or value(meta,'simo_security_binding')!=row['binding']):raise Unavailable()
+        status=value(co,'status')
+        if status=='open':return 'pending'
+        if status=='expired':
+            db.execute('UPDATE accounts SET checkout=NULL,checkout_url=NULL,checkout_expiry=0 WHERE uid=?',(row['uid'],))
+            return 'expired'
+        if status!='complete':raise Unavailable()
+        sid=value(co,'subscription')
+    if not isinstance(sid,str) or not sid.startswith('sub_'):raise Unavailable()
+    sub=retrieve_subscription(sid)
+    if value(sub,'id')!=sid or value(value(sub,'items',{}),'has_more') is not False:raise Unavailable()
+    apply_subscription(db,row,sub,prices,live,now)
+    updated=db.execute('SELECT status,paid_until FROM accounts WHERE uid=?',(row['uid'],)).fetchone()
+    return 'verified' if updated['status']=='active' and updated['paid_until']>now else 'not_paid'
+
+
 def register_billing(app,current_email,get_user):
     import stripe
     from flask import jsonify, request, session
@@ -137,8 +188,9 @@ def register_billing(app,current_email,get_user):
             if cfg[4].is_file():
                 with dbopen(cfg[4]) as db:row=db.execute('SELECT * FROM accounts WHERE uid=? AND email=?',(uid,email)).fetchone()
             can_checkout=checkout_permitted(email,cfg[0])
-            if not can_checkout and not (row and row['customer'] and row['subscription']):return {'billing816_enabled':False}
-            return {'billing816_enabled':True,'billing816_checkout':can_checkout,'billing816_sandbox':cfg[0]=='sandbox','billing816_csrf':session['simo_billing816_csrf'],'billing816_active':bool(row and row['status']=='active' and row['paid_until']>int(time.time())),'billing816_manage':bool(row and row['customer'] and row['subscription'])}
+            can_refresh=bool(row and row['customer'] and (row['subscription'] or row['checkout']))
+            if not can_checkout and not can_refresh:return {'billing816_enabled':False}
+            return {'billing816_enabled':True,'billing816_checkout':can_checkout,'billing904_refresh':can_refresh,'billing816_sandbox':cfg[0]=='sandbox','billing816_csrf':session['simo_billing816_csrf'],'billing816_active':bool(row and row['status']=='active' and row['paid_until']>int(time.time())),'billing816_manage':bool(row and row['customer'] and row['subscription'])}
         except Exception:return {'billing816_enabled':False}
     @app.post('/api/simo-security/billing/checkout')
     def checkout816():
@@ -186,6 +238,25 @@ def register_billing(app,current_email,get_user):
         except CheckoutLimited:return reply({'error':'Checkout attempt limit reached. Please try again later.'},429)
         except Conflict:return reply({'error':'Existing subscription or checkout. Manage it before purchasing again.'},409)
         except Exception:return reply({'error':'Security billing unavailable.'},503)
+    @app.post('/api/simo-security/billing/refresh')
+    def refresh904():
+        try:
+            email,uid,(mode,key,_,prices,path,base)=account();csrf(base)
+            if not request.is_json or not 0<(request.content_length or 0)<=16 or request.get_json(silent=True)!={}:return reply({'error':'Invalid request'},400)
+            now=int(time.time())
+            with dbopen(path) as db:
+                row=db.execute('SELECT * FROM accounts WHERE uid=? AND email=?',(uid,email)).fetchone()
+                if not row or not row['customer'] or not (row['subscription'] or row['checkout']):raise Unavailable()
+                reserve_refresh(db,uid,now)
+            with dbopen(path) as db:
+                row=db.execute('SELECT * FROM accounts WHERE uid=? AND email=?',(uid,email)).fetchone()
+                if not row:raise Unavailable()
+                state=refresh_subscription(db,row,prices,mode=='live',int(time.time()),
+                    lambda sid:stripe.checkout.Session.retrieve(sid,api_key=key),
+                    lambda sid:stripe.Subscription.retrieve(sid,expand=['latest_invoice'],api_key=key))
+            return reply({'state':state})
+        except RefreshLimited:return reply({'error':'Payment refresh limit reached. Try again later.'},429)
+        except Exception:return reply({'error':'Payment status could not be verified. No new checkout was created.'},503)
     @app.post('/api/simo-security/billing/portal')
     def portal816():
         try:

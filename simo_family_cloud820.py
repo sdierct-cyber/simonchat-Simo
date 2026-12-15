@@ -1,4 +1,4 @@
-"""Sandbox-only remote Family Shield bridge. Candidate; disabled by default.
+"""Remote Family Shield bridge. Sandbox or explicitly restricted live pilot; disabled by default.
 Reuses Step 737–754 atomic policy, pairing, renewal and health primitives.
 No provider calls, no child identity or browsing-history collection.
 The web adapter must supply verified OAuth identity and fresh guardian grant.
@@ -19,27 +19,35 @@ from simo_family737.simo_family_pairing import digest
 from simo_family737.simo_family_renewal import renew
 
 APP_ID = 820031
+LIVE_APP_ID = 904031
+LIVE_MODE = "live-pilot"
 MAX_MINUTE = 120
 MAX_DAY = 6000
 
 
-def pilot_path(path):
+def pilot_path(path, *, live=False):
     p = Path(path)
-    if not p.is_absolute() or p.name != 'simo-family-guardians-lab.db' or p.parent.name != 'family820-sandbox' or not p.parent.is_dir() or p.parent.is_symlink() or p.is_symlink() or p.parent.resolve() != p.parent:
-        raise GuardianDenied('Dedicated cloud sandbox database required.')
+    if not p.is_absolute() or p.name != 'simo-family-guardians-lab.db' or p.parent.name != ('family904-live-pilot' if live else 'family820-sandbox') or not p.parent.is_dir() or p.parent.is_symlink() or p.is_symlink() or p.parent.resolve() != p.parent:
+        raise GuardianDenied('Dedicated cloud pilot database required.')
     if p.exists() and (not p.is_file() or p.stat().st_nlink != 1):
         raise GuardianDenied('Invalid database.')
+    if live:
+        if p.parent.stat().st_uid != os.geteuid() or p.parent.stat().st_mode & 0o077:
+            raise GuardianDenied('Private live pilot directory required.')
+        if p.exists() and (p.stat().st_uid != os.geteuid() or p.stat().st_mode & 0o077):
+            raise GuardianDenied('Private live pilot database required.')
     return p
 
 
-def provision(path):
+def provision(path, *, live=False):
     """Explicit offline initialization; no startup migration or live DB reuse."""
-    p = pilot_path(path)
+    p = pilot_path(path, live=live)
     if p.exists():
         raise GuardianDenied('Existing database; do not replace.')
     initialize_new(p)
+    if live: os.chmod(p, 0o600)
     with _transaction(p, write=True) as db:
-        db.execute(f'PRAGMA application_id={APP_ID}')
+        db.execute(f'PRAGMA application_id={LIVE_APP_ID if live else APP_ID}')
         db.execute('CREATE TABLE cloud_bindings (family_id TEXT PRIMARY KEY REFERENCES lab_families(family_id) ON DELETE CASCADE, uid INTEGER NOT NULL UNIQUE, email TEXT NOT NULL UNIQUE, subject TEXT NOT NULL UNIQUE)')
         db.execute('CREATE TABLE cloud_admission (scope TEXT PRIMARY KEY, bucket INTEGER NOT NULL, count INTEGER NOT NULL CHECK(count>=0))')
         db.execute('CREATE TABLE cloud_clock (id INTEGER PRIMARY KEY CHECK(id=1), stamp INTEGER NOT NULL)')
@@ -47,13 +55,14 @@ def provision(path):
 
 
 class FamilyCloud:
-    def __init__(self, path, lookup, entitlement, clock=time.time):
-        self.path = pilot_path(path)
+    def __init__(self, path, lookup, entitlement, clock=time.time, *, live=False):
+        self.path = pilot_path(path, live=live)
+        self.live = live
         self.lookup = lookup
         self.entitlement = entitlement
         self.clock = clock
         with _transaction(self.path) as db:
-            if db.execute('PRAGMA application_id').fetchone()[0] != APP_ID:
+            if db.execute('PRAGMA application_id').fetchone()[0] != (LIVE_APP_ID if live else APP_ID):
                 raise GuardianDenied('Cloud database not initialized.')
             db.execute('SELECT family_id FROM cloud_bindings LIMIT 0')
 
@@ -67,7 +76,7 @@ class FamilyCloud:
             for scope, bucket, limit in [('minute', now//60, MAX_MINUTE), ('day', now//86400, MAX_DAY)]:
                 row = db.execute('SELECT bucket,count FROM cloud_admission WHERE scope=?',(scope,)).fetchone()
                 if row and row[0] == bucket and row[1] >= limit:
-                    raise AtomicBudgetDenied('Sandbox request budget reached.')
+                    raise AtomicBudgetDenied('Pilot request budget reached.')
             for scope, bucket in [('minute',now//60),('day',now//86400)]:
                 db.execute('INSERT INTO cloud_admission VALUES(?,?,1) ON CONFLICT(scope) DO UPDATE SET count=CASE WHEN bucket=excluded.bucket THEN count+1 ELSE 1 END,bucket=excluded.bucket',(scope,bucket))
             db.execute('UPDATE cloud_clock SET stamp=? WHERE id=1',(now,))
@@ -86,7 +95,7 @@ class FamilyCloud:
         """An expired subscriber can reauthenticate only to manage an existing family."""
         uid = self.account(email, subject, paid=False)
         user = self.lookup(email)
-        if not user or user.get('id') != uid or user.get('google_sub') != subject:
+        if not user or user['id'] != uid or user['google_sub'] != subject:
             raise GuardianDenied('Account binding unavailable.')
         if not self.entitlement(email, user) and self.find_family(uid, email, subject) is None:
             raise GuardianDenied('Subscription access unavailable.')
@@ -119,7 +128,7 @@ class FamilyCloud:
         if action == 'view':
             self.guardian_access(email, subject)
             user = self.lookup(email)
-            if not user or user.get('id') != uid or user.get('google_sub') != subject:
+            if not user or user['id'] != uid or user['google_sub'] != subject:
                 raise GuardianDenied('Account binding unavailable.')
             if not self.entitlement(email, user):
                 # Only the bound guardian can see and revoke existing device IDs.
@@ -208,8 +217,39 @@ def register_device_api(app, factory, extension_id):
 def sandbox_factory(path, lookup):
     """Reuse deployed Step 816 billing, with a stricter sandbox-only gate."""
     from simo_security_billing816 import config, entitled, permitted, owner
-    if os.getenv('SIMO_FAMILY_CLOUD_PILOT')!='true' or config()[0]!='sandbox':raise GuardianDenied('Sandbox pilot disabled.')
+    if os.getenv('SIMO_FAMILY_CLOUD_PILOT')!='true' or config(allow_closed_live=True)[0]!='sandbox':raise GuardianDenied('Sandbox pilot disabled.')
     return FamilyCloud(path,lookup,lambda email,user: not owner(email) and permitted(email,'sandbox') and entitled(email,user))
+
+
+def cloud_mode():
+    mode=os.getenv('SIMO_FAMILY_CLOUD_MODE','sandbox')
+    if mode not in ('sandbox',LIVE_MODE):raise GuardianDenied('Unknown cloud mode.')
+    return mode
+
+
+def live_allowlist():
+    # One initial paid family only: 8 browser records x 2 requests per five
+    # minutes = 4608/day before renewals and guardian actions. Existing global
+    # caps remain authoritative. Not a public capacity or cost guarantee.
+    emails={e.strip().lower() for e in os.getenv('SIMO_FAMILY_LIVE_PILOT_EMAILS','').split(',') if e.strip()}
+    if len(emails)>1 or any(len(e)>320 or '@' not in e for e in emails):
+        raise GuardianDenied('At most one explicitly approved pilot account allowed.')
+    return emails
+
+
+def cloud_factory(path, lookup):
+    from simo_security_billing816 import config, entitled, owner
+    if cloud_mode()=='sandbox':return sandbox_factory(path,lookup)
+    if (os.getenv('SIMO_FAMILY_CLOUD_PILOT')!='true'
+        or os.getenv('SIMO_FAMILY_LIVE_PILOT_APPROVED')!='true'
+        or not re.fullmatch('[a-p]{32}',os.getenv('SIMO_FAMILY_CLOUD_EXTENSION_ID',''))):
+        raise GuardianDenied('Live pilot not approved or extension not configured.')
+    if config(allow_closed_live=True)[0]!='live':raise GuardianDenied('Live billing required.')
+    allowed=live_allowlist()
+    # No Stripe calls on child-device polling. Use the existing authenticated
+    # paid ledger, whose webhook updates cancellations. The owner bypass is
+    # explicitly excluded. Existing guardians can revoke after loss of access.
+    return FamilyCloud(path,lookup,lambda email,user: email in allowed and not owner(email) and entitled(email,user),live=True)
 
 
 def register_guardian_api(app, factory, identity_resolver):
@@ -233,7 +273,7 @@ def register_guardian_api(app, factory, identity_resolver):
             email,identity=identity_resolver()
             result=factory().guardian_action(email,identity,'view',{})
             result['csrf']=session.setdefault('family820_csrf',secrets.token_urlsafe(32))
-            result['state']='sandbox_pilot'
+            result['state']='live_pilot' if cloud_mode()==LIVE_MODE else 'sandbox_pilot'
             return reply(result,200)
         except GuardianDenied:return reply({'state':'guardian_auth_or_entitlement_required'},403)
         except AtomicBudgetDenied:return reply({'state':'rate_limited'},429)

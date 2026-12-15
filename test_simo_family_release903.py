@@ -1,5 +1,5 @@
 """Offline integrated guardian lifecycle with synthetic identities and no provider calls."""
-import tempfile, unittest
+import sqlite3, tempfile, unittest
 from pathlib import Path
 from simo_family_cloud820 import FamilyCloud, provision, GuardianDenied
 from simo_family_guardian_auth821 import GuardianAuth
@@ -13,7 +13,10 @@ class GuardianRelease(unittest.TestCase):
         self.now=1800000000; self.paid=True
         self.email='guardian@example.invalid'; self.subject='guardian1'
         self.identity=VerifiedIdentity('https://accounts.google.com',self.subject,self.now)
-        self.user={'id':1,'google_sub':self.subject}
+        # Match app.get_user_by_email: production returns sqlite3.Row.
+        users=sqlite3.connect(':memory:'); self.addCleanup(users.close)
+        users.row_factory=sqlite3.Row
+        self.user=users.execute('SELECT 1 AS id, ? AS google_sub', (self.subject,)).fetchone()
         self.s=FamilyCloud(path,lambda e:self.user if e==self.email else None,lambda e,u:self.paid,clock=lambda:self.now)
         self.auth=GuardianAuth(lambda:self.s,'fixture',clock=lambda:self.now)
         self.session={'user_email':self.email,'verified_google_sub':self.subject}

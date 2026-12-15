@@ -43,7 +43,7 @@ def register(app,allowed,current_email,get_user):
             elif action=='withdraw':
                 if set(request.form)!={'csrf','action'}:abort(400)
             else:abort(400)
-            try:change(raw,email,subject,get_user,action)
+            try:change(raw,email,subject,get_user,action,adult_attested=action=='enroll' and request.form.get('consent')=='yes')
             except Exception:
                 return response(render_template('simo_identity863.html',identity=context(),csrf=token,error='The requested change could not be confirmed. Check your current status before trying again.'),409)
             return response(redirect('/simo-security/identity',code=303))

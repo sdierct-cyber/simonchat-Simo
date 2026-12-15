@@ -31,7 +31,7 @@ def cycle(m,rows,lookup,stripe,key,*,now,breach=None):
     for row in sorted(rows,key=lambda r:previous.get(str(r['uid']),-1)):
         a=str(row['uid']); subject=row.get('subject')
         with connect(m.path) as db: consent=current(db,a,subject)
-        if not consent or not m.enabled:
+        if not consent or not m.enabled or ('self_generation' in row and row['self_generation']!=consent[1]):
             m.forget(a);result['denied']+=1;continue
         try: grant=authorize('identity',row,lookup,('identity',),now=now)
         except Denied:
@@ -115,7 +115,7 @@ def main():
             write_status(status,{'state':'running','attempted_at':now})
             try:
                 m=Monitor(db,enabled=True,daily=daily,monthly=monthly,min_spacing=60)
-                result=cycle(m,roster(c),lambda e:user_lookup(users,e),lambda s:stripe_retrieve(s,secret),key,now=now)
+                result=cycle(m,roster(c,now=now),lambda e:user_lookup(users,e),lambda s:stripe_retrieve(s,secret),key,now=now)
                 write_status(status,dict(result,state='degraded' if result['unavailable'] else 'cycle_completed',attempted_at=now))
                 return int(bool(result['unavailable']))
             except Exception:

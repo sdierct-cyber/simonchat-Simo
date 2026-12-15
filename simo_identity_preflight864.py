@@ -40,7 +40,7 @@ def inspect_config(path, now=None):
             if now - last_run < 3600:
                 issues.append("worker_interval")
         stage = "private_roster_or_users"
-        rows = roster(c)
+        rows = roster(c,now=now)
         users = private_file(c["users_db"])
         stage = "live_billing_configuration"
         cfg = billing.config(allow_closed_live=True)
@@ -68,7 +68,7 @@ def inspect_config(path, now=None):
             for row in rows:
                 account = str(row["uid"])
                 consent = current(db, account, row.get("subject"))
-                if not consent or consent[0] > now or not consent[1]:
+                if not consent or consent[0] > now or not consent[1] or ("self_generation" in row and row["self_generation"]!=consent[1]):
                     continue
                 try:
                     grant = authorize("identity", row, lambda e: user_lookup(users, e),

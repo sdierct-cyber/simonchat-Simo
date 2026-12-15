@@ -1,4 +1,4 @@
-"""Explicit operator-only Family Shield sandbox setup. No web routes or provider calls.
+"""Explicit operator-only Family Shield pilot setup. No web routes or provider calls.
 Run in deployed application directory. Never changes flags or existing databases.
 """
 import argparse
@@ -9,7 +9,7 @@ import sqlite3
 import tempfile
 from contextlib import closing
 from pathlib import Path
-from simo_family_cloud820 import APP_ID, pilot_path, provision
+from simo_family_cloud820 import APP_ID, LIVE_APP_ID, LIVE_MODE, cloud_mode, live_allowlist, pilot_path, provision
 from simo_family737.simo_family_guardians import GuardianDenied
 from simo_family737.simo_family_pairing import MAX_DEVICES
 
@@ -26,13 +26,13 @@ REQUIRED={
     'cloud_clock': {'id','stamp'},
 }
 
-def target(raw):
+def target(raw, *, live=False):
     p=Path(raw)
     if (not p.is_absolute() or p.name!='simo-family-guardians-lab.db'
-        or p.parent.name!='family820-sandbox' or not p.parent.parent.is_dir()
+        or p.parent.name!=('family904-live-pilot' if live else 'family820-sandbox') or not p.parent.parent.is_dir()
         or p.parent.parent.resolve()!=p.parent.parent or p.parent.is_symlink()
         or p.is_symlink() or p.resolve()!=p):
-        raise ValueError('Dedicated absolute sandbox database path required.')
+        raise ValueError('Dedicated absolute pilot database path required.')
     return p
 
 def inspect_db(path, application_id, tables):
@@ -49,31 +49,31 @@ def inspect_db(path, application_id, tables):
         for table,columns in tables.items():
             found={r[1] for r in db.execute('PRAGMA table_info('+table+')')}
             if not columns<=found:raise ValueError('Database schema incomplete.')
-        if application_id==APP_ID:
+        if application_id in (APP_ID,LIVE_APP_ID):
             for table,col in [('atomic_state','last_time'),('cloud_clock','stamp')]:
                 rows=db.execute('SELECT id,'+col+' FROM '+table).fetchall()
                 if len(rows)!=1 or rows[0][0]!=1 or type(rows[0][1]) is not int or rows[0][1]<0:
                     raise ValueError('Database clock state invalid.')
 
-def initialize(raw):
+def initialize(raw, *, live=False):
     # Explicit initialization only, with no overwrite even if two operators race.
     if os.getenv('SIMO_FAMILY_CLOUD_PILOT','false').lower()!='false':
         raise ValueError('Disable Family Shield pilot before initialization.')
-    p=target(raw)
+    p=target(raw,live=live)
     p.parent.mkdir(mode=0o700,exist_ok=True)
-    pilot_path(p)
+    pilot_path(p,live=live)
     if p.exists():raise ValueError('Existing database preserved; use readiness check.')
     with tempfile.TemporaryDirectory(prefix='.family832-',dir=p.parent) as td:
-        scratch=Path(td)/'family820-sandbox';scratch.mkdir(mode=0o700)
+        scratch=Path(td)/p.parent.name;scratch.mkdir(mode=0o700)
         fresh=scratch/p.name
-        provision(fresh)
+        provision(fresh,live=live)
         # Prepare restrictive permissions and validate before publishing.
         os.chmod(fresh,0o600)
-        inspect_db(fresh,APP_ID,REQUIRED)
+        inspect_db(fresh,LIVE_APP_ID if live else APP_ID,REQUIRED)
         # Same-filesystem atomic no-clobber publication; no unsafe rename fallback.
         os.link(fresh,p)
         fresh.unlink()
-    inspect_db(p,APP_ID,REQUIRED)
+    inspect_db(p,LIVE_APP_ID if live else APP_ID,REQUIRED)
     return {'database':'initialized','pilot_enabled':False,'protection_verified':False}
 
 def readiness():
@@ -83,7 +83,11 @@ def readiness():
             'family_database':False,'sandbox_billing':False,'eligible_sandbox_account':False,
             'extension_id_configured':bool(re.fullmatch('[a-p]{32}',os.getenv('SIMO_FAMILY_CLOUD_EXTENSION_ID',''))),
             'google_oauth_configured':bool(os.getenv('GOOGLE_CLIENT_ID','').strip() and os.getenv('GOOGLE_CLIENT_SECRET','').strip()),
-            'pilot_device_ceiling_per_family':MAX_DEVICES,'protection_verified':False,'public_release_ready':False}
+            'pilot_device_ceiling_per_family':MAX_DEVICES,'protection_verified':False,'public_release_ready':False,
+            'live_pilot_database':False,'live_billing':False,'eligible_live_pilot_account':False,
+            'live_pilot_approved':os.getenv('SIMO_FAMILY_LIVE_PILOT_APPROVED')=='true','cloud_mode':'invalid'}
+    try:result['cloud_mode']=cloud_mode()
+    except GuardianDenied:pass
     try:
         p=target(os.getenv('SIMO_FAMILY_CLOUD_DB',''));pilot_path(p)
         inspect_db(p,APP_ID,REQUIRED);result['family_database']=True
@@ -99,13 +103,27 @@ def readiness():
         with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=3)) as db:
             result['eligible_sandbox_account']=any(email in allow and not owner(email) for (email,) in db.execute("SELECT email FROM accounts WHERE status='active' AND paid_until>?",(int(time()),)))
     except Exception:pass # never print billing configuration or account data
-    result['configuration_ready_for_sandbox_test']=all(result[k] for k in ('pilot_enabled','customer_center_enabled','family_database','sandbox_billing','eligible_sandbox_account','extension_id_configured','google_oauth_configured'))
+    if result['cloud_mode']==LIVE_MODE:
+        try:
+            p=target(os.getenv('SIMO_FAMILY_CLOUD_DB',''),live=True);pilot_path(p,live=True)
+            inspect_db(p,LIVE_APP_ID,REQUIRED);result['live_pilot_database']=True
+            mode,_,_,_,path,base=config(allow_closed_live=True)
+            if mode!='live' or base!='https://simonchat.ai' or path.resolve()!=path:raise ValueError()
+            inspect_db(path,BILLING_ID,{'accounts':{'uid','email','status','paid_until'}})
+            result['live_billing']=True
+            from time import time
+            allow=live_allowlist()
+            with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=3)) as db:
+                result['eligible_live_pilot_account']=any(email in allow and not owner(email) for (email,) in db.execute("SELECT email FROM accounts WHERE status='active' AND paid_until>?",(int(time()),)))
+        except Exception:pass
+    result['configuration_ready_for_live_pilot']=result['cloud_mode']==LIVE_MODE and all(result[k] for k in ('pilot_enabled','customer_center_enabled','live_pilot_database','live_billing','eligible_live_pilot_account','live_pilot_approved','extension_id_configured','google_oauth_configured'))
+    result['configuration_ready_for_sandbox_test']=result['cloud_mode']=='sandbox' and all(result[k] for k in ('pilot_enabled','customer_center_enabled','family_database','sandbox_billing','eligible_sandbox_account','extension_id_configured','google_oauth_configured'))
     return result
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--initialize',action='store_true');a=p.parse_args()
     try:
-        if a.initialize: print(json.dumps(initialize(os.getenv('SIMO_FAMILY_CLOUD_DB','')),indent=2))
+        if a.initialize: print(json.dumps(initialize(os.getenv('SIMO_FAMILY_CLOUD_DB',''),live=cloud_mode()==LIVE_MODE),indent=2))
         else: print(json.dumps(readiness(),indent=2))
     except Exception:
-        p.exit(1,'STOP: Sandbox setup refused or failed. Existing database was not replaced. Check path, feature flag and filesystem permissions.\n')
+        p.exit(1,'STOP: Pilot setup refused or failed. Existing database was not replaced. Check path, feature flag and filesystem permissions.\n')
