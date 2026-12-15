@@ -83,6 +83,13 @@ def mount(app,config_path,*,clock=time.time):
             raw=env['wsgi.input'].read(n);check(len(raw)==n)
             receive(c,json.loads(raw,object_pairs_hook=unique_object),int(clock()));status='200 OK'
         except Exception:pass
+        if status == '200 OK':
+            try:
+                from .billing_watch import schedule
+                schedule(c['state_dir'])
+            except Exception:
+                # A billing watch failure must never reject a recorded meter.
+                pass
         start(status,HEADERS+[('Content-Length','2')]);return [b'{}']
     return handle
 
