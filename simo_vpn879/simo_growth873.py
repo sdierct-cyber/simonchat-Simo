@@ -44,8 +44,25 @@ def settle(path, stamp, totals, now):
             actual=number(totals[uid],amount)
             db.execute('UPDATE charges SET final=? WHERE stamp=? AND uid=?',(actual,stamp,uid))
 
+def _cancel_unpublished(path, stamp, reserved):
+    """Private issuer-only rollback of a grant never offered for delivery.
+
+    Caller must hold the publisher lock and know publication was never even
+    attempted. This is NOT a refund for an expired, delivered or applied grant.
+    Keep the epoch/high-water and growth history; no old stamp can be reused.
+    """
+    check(number(stamp)>0 and type(reserved) is dict and bool(reserved))
+    with closing(connection(path)) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        check(db.execute('SELECT stamp FROM epochs ORDER BY stamp DESC LIMIT 1').fetchone()==(stamp,))
+        rows=db.execute('SELECT uid,reserved,final FROM charges WHERE stamp=?',(stamp,)).fetchall()
+        check(rows and all(final is None for _,_,final in rows))
+        check({uid:amount for uid,amount,_ in rows}==reserved)
+        db.execute('UPDATE charges SET final=0 WHERE stamp=?',(stamp,))
+
+
 def propose(path, policy, *, now, stamp, accounts, devices, included, used,
-            account_cap, block, meter, complete, subnet="10.77.84.0/24", included_start=False, all_transfer_billed=False, startup_included=False, suite_room=None):
+            account_cap, block, meter, complete, subnet="10.77.84.0/24", included_start=False, all_transfer_billed=False, startup_included=False, suite_room=None, on_reserved=None):
     """Trusted complete inputs only. Standalone shadow DB, one gateway per pool.
     included/used are provider bytes. account_cap/block are inner bytes.
     Reserve the whole current month's inner usage PLUS provider usage to
@@ -140,6 +157,9 @@ def propose(path, policy, *, now, stamp, accounts, devices, included, used,
                 left-=n
         db.execute('INSERT INTO epochs VALUES(?,?,?,?,?,?)',(stamp,period,expiry,included,used,('startup_included' if startup else 'candidate') if grants else 'hold'))
         db.executemany('INSERT INTO charges VALUES(?,?,?,?,NULL)',[(stamp,period,u,n) for u,n in grants.items()])
+    # Notify only after this invocation successfully commits its own rows.
+    if grants and on_reserved is not None:
+        on_reserved(stamp,dict(grants))
     direct=policy.fixed_cents+policy.other_cost_cents
     remaining=max(0,budget-incurred)
     worst=net-direct-max(incurred,budget)
@@ -186,7 +206,7 @@ def provider_window(snapshot, now):
     check(month(observed)==month(now) and observed<=stamp<=now)
     check(stamp+120<=observed+86400)
 
-def from_source(path,policy,source,clock):
+def from_source(path,policy,source,clock,*,on_reserved=None):
     """Trusted server adapter only. Never accept a customer-provided snapshot."""
     from .simo_vpn_budget869 import paid_accounts
     try:
@@ -237,7 +257,7 @@ def from_source(path,policy,source,clock):
         if startup:
             check(os.environ.get('SIMO_VPN_STARTUP_INCLUDED889')=='true' and not all_billed)
         return propose(path,policy,now=end,accounts=accounts,included_start=True,
-                       all_transfer_billed=all_billed,startup_included=startup,suite_room=suite_room,**{
+                       all_transfer_billed=all_billed,startup_included=startup,suite_room=suite_room,on_reserved=on_reserved,**{
             k:s[k] for k in ('stamp','devices','included','used','account_cap','block','meter','complete')}, subnet=s['subnet'])
     except Exception:
         return dict(traffic_enforced=False,bytes={},candidate=None,decision='hold')

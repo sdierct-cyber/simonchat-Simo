@@ -48,7 +48,7 @@ def losses(key,now,*,page=stripe_page,clock=time.monotonic):
     raise ValueError('Loss feed incomplete')
 
 
-def receive(c,m,now):
+def receive(c,m,now,*,evidence=None):
     """Atomic, replay-resistant meter receipt under a separate lock."""
     import fcntl, stat
     state,_=config(c);target=state/'meter878.json'
@@ -69,10 +69,21 @@ def receive(c,m,now):
                     record(state,old,m,now,write=atomic)
                 except Exception:
                     pass
+        if evidence is not None:
+            from .counter_evidence903 import FILE, advance
+            proof=state/FILE
+            prior=load(proof) if proof.exists() else None
+            # A legacy-only receipt cannot refresh this separate proof. The
+            # authorization reader requires the proof to match the exact meter.
+            result=advance(m,evidence,now,prior)
+            atomic(proof,json.dumps(result,separators=(',',':')).encode('ascii'))
         atomic(target,json.dumps(m,separators=(',',':')).encode('ascii'))
 
 def mount(app,config_path,*,clock=time.time):
     def handle(env,start):
+        from .retirement903 import PATH as RETIRE_PATH
+        if env.get('PATH_INFO')==RETIRE_PATH:
+            return receive_retirement(env,start,config_path,clock)
         if env.get('PATH_INFO')!=PATH:return app(env,start)
         status='404 Not Found'
         try:
@@ -81,7 +92,12 @@ def mount(app,config_path,*,clock=time.time):
             check(type(auth) is str and auth.isascii() and hmac.compare_digest(auth,expected) and env.get('REQUEST_METHOD')=='POST' and not env.get('QUERY_STRING'))
             status='400 Bad Request';n=int(env.get('CONTENT_LENGTH','0'));check(0<n<=MAX and env.get('CONTENT_TYPE','').split(';')[0]=='application/json')
             raw=env['wsgi.input'].read(n);check(len(raw)==n)
-            receive(c,json.loads(raw,object_pairs_hook=unique_object),int(clock()));status='200 OK'
+            payload=json.loads(raw,object_pairs_hook=unique_object)
+            if type(payload) is dict and set(payload)=={'meter','counter_evidence903'}:
+                receive(c,payload['meter'],int(clock()),evidence=payload['counter_evidence903'])
+            else:
+                receive(c,payload,int(clock()))
+            status='200 OK'
         except Exception:pass
         if status == '200 OK':
             try:
@@ -92,6 +108,30 @@ def mount(app,config_path,*,clock=time.time):
                 pass
         start(status,HEADERS+[('Content-Length','2')]);return [b'{}']
     return handle
+
+def receive_retirement(env,start,config_path,clock=time.time):
+    """Existing private gateway meter credential; no customer-facing write path."""
+    from .retirement903 import MAX as LIMIT, settle_receipt
+    from .vpn_worker import private_path
+    status='404 Not Found'
+    try:
+        c=json.loads(read(config_path,32768),object_pairs_hook=unique_object)
+        check(os.getenv('SIMO_VPN_RETIRE903')=='true' and c.get('enabled') is True
+              and c.get('reconcile878') is True and c.get('quota877') is True)
+        supplied=env.get('HTTP_AUTHORIZATION',''); expected='Bearer '+read_credential(c['meter_credential'])
+        check(type(supplied) is str and supplied.isascii() and hmac.compare_digest(supplied,expected)
+              and env.get('REQUEST_METHOD')=='POST' and not env.get('QUERY_STRING'))
+        status='400 Bad Request'
+        n=int(env.get('CONTENT_LENGTH','0'))
+        check(0<n<=LIMIT and env.get('CONTENT_TYPE','').split(';')[0]=='application/json')
+        raw=env['wsgi.input'].read(n);check(len(raw)==n)
+        state,_=config(c)
+        ledger=private_path(c['quota_ledger']);check(ledger==state/'quota.sqlite' and ledger.stat().st_nlink==1)
+        settle_receipt(ledger,json.loads(raw,object_pairs_hook=unique_object),int(clock()))
+        status='200 OK'
+    except Exception:pass
+    start(status,HEADERS+[('Content-Length','2')]);return [b'{}']
+
 
 def snapshot(c,state,*,clock=time.time,loss_reader=losses):
     """Never refresh the timestamp of stale provider or meter evidence.
@@ -123,12 +163,20 @@ def snapshot(c,state,*,clock=time.time,loss_reader=losses):
     fixed, billed_at = cost_observation(c, a, now)
     if monthly:
         check(billed_at >= observed)
-    check(fixed <= number(c["fixed_cents"]))
+    from .standing901 import configured, expense_guard, expense_adjustment
+    other_direct=a['other_cost_upper_cents']
+    if configured():
+        # Separate observed provider excess from the fixed ceiling only for
+        # explicitly approved all-billed standing bounds. Legacy path unchanged.
+        check(monthly and all_billed and not startup)
+        fixed,other_direct=expense_adjustment(c,a,fixed,expense_guard(now))
+    else:
+        check(fixed <= number(c["fixed_cents"]))
     # Cache only a genuinely observed full loss read, not a refreshed timestamp.
     p=state/'loss878.json';cached=load(p) if p.exists() else None
     if not cached or cached['month']!=month(now) or not 0<=now-number(cached['stamp'])<=MAX_LOSS_AGE:
         loss=number(loss_reader(os.environ.get('SIMO_VPN_STRIPE_READ_KEY',''),now));cached={'month':month(now),'stamp':now,'loss':loss};atomic(p,json.dumps(cached).encode('ascii'))
     end=int(clock());check(0<=end-now<=45 and (monthly or end-observed<=MAX_ANCHOR_AGE) and 0<=end-billed_at<=86400 and 0<=end-m['last_seen']<=MAX_METER_AGE and 0<=end-number(cached['stamp'])<=MAX_LOSS_AGE and month(end)==month(now))
     used=number(a['team_used_upper_bytes']+a['unmetered_upper_bytes']+m['eth_out'])
-    return {**({'all_transfer_billed888':True} if all_billed else {}),**({'startup_included889':True} if startup else {}),'stamp':end,'cost_stamp':end,'provider_observed_at':billed_at if monthly else observed,'loss_observed_at':cached['stamp'],'complete':True,'provider_reconciled':True,'costs_reconciled':True,'refunds_reconciled':True,'fixed_cents':fixed,'other_direct_cents':a['other_cost_upper_cents'],'unrecovered_losses_cents':number(cached['loss']+a['historical_loss_reserve_cents']),'included':a['included_lower_bytes'],'used':used,'meter':m}
+    return {**({'all_transfer_billed888':True} if all_billed else {}),**({'startup_included889':True} if startup else {}),'stamp':end,'cost_stamp':end,'provider_observed_at':billed_at if monthly else observed,'loss_observed_at':cached['stamp'],'complete':True,'provider_reconciled':True,'costs_reconciled':True,'refunds_reconciled':True,'fixed_cents':fixed,'other_direct_cents':other_direct,'unrecovered_losses_cents':number(cached['loss']+a['historical_loss_reserve_cents']),'included':a['included_lower_bytes'],'used':used,'meter':m}
 

@@ -47,6 +47,7 @@ def _invoice_split899(data, now):
         raise ValueError('Incomplete invoice preview')
     month = datetime.fromtimestamp(now, timezone.utc).strftime('%Y-%m')
     fixed = bandwidth = credits = Decimal(0)
+    unexpected = False
     for row in rows:
         amount = row['amount']
         product = row['product']
@@ -67,10 +68,12 @@ def _invoice_split899(data, now):
             bandwidth += value
         else:
             fixed += value
+            if value > 0 and product != 'Droplets':
+                unexpected = True
     cents = lambda v: int((v*100).to_integral_value(rounding=ROUND_CEILING))
     return dict(state='observed_preview', month=month, observed_at=now,
                 non_transfer_cents=cents(fixed), bandwidth_cents=cents(bandwidth),
-                credits_ignored_cents=cents(credits))
+                credits_ignored_cents=cents(credits),unexpected_products901=unexpected)
 
 
 def _invoice899(now):
@@ -89,6 +92,36 @@ def _invoice899(now):
         if not 0 < len(raw) <= 1048576:
             raise ValueError('Invalid invoice size')
         return _invoice_split899(json.loads(raw,object_pairs_hook=unique_object), int(time.time()))
+
+
+def _report_costs(terms, now, loss, invoice):
+    """Use the same standing expense and loss reserves as signed authorization.
+
+    The report remains non-authorizing; missing standing evidence must not
+    produce a positive room estimate. Legacy reporting remains unchanged.
+    """
+    from .simo_vpn_budget869 import check, number
+    from .simo_growth873 import month
+    from .standing901 import configured, terms as standing_terms, KEY, expense_adjustment
+    fixed = number(terms['fixed_cents'])
+    extra = number(terms['other_cost_cents'] + number(loss))
+    if configured():
+        standing, approved_fixed = standing_terms(os.environ[KEY], now)
+        check(approved_fixed == fixed)
+        check(type(invoice) is dict and invoice['state'] == 'observed_preview')
+        check(invoice['month'] == month(now))
+        check(0 <= now - number(invoice['observed_at']) <= 1050)
+        floor = max(fixed, number(standing['non_do_fixed_upper_cents'] +
+                                  number(invoice['non_transfer_cents'])))
+        fixed, extra = expense_adjustment(terms, dict(standing, fixed_cents=approved_fixed), floor, invoice)
+        return fixed, number(extra + loss + standing['historical_loss_reserve_cents'])
+    if invoice is not None and invoice.get('state') == 'observed_preview':
+        check(invoice['month'] == month(now))
+        bound = int(os.environ['SIMO_NON_DO_FIXED_UPPER_CENTS881'])
+        check(bound > 0)
+        fixed = max(fixed, number(bound + invoice['non_transfer_cents']))
+        extra = number(extra + number(invoice['bandwidth_cents']))
+    return fixed, extra
 
 
 def _suite893(root, now, provider_stamp, *, clock=time.time, invoice=None):
@@ -114,14 +147,9 @@ def _suite893(root, now, provider_stamp, *, clock=time.time, invoice=None):
         get=lookup(base['users_db'])
         # Account-wide negative movements are conservative (can double count).
         loss=number(losses(secret,now))
-        fixed = terms['fixed_cents']
-        extra = number(terms['other_cost_cents']+loss)
-        if invoice is not None and invoice.get('state') == 'observed_preview':
-            check(invoice['month'] == month(now))
-            bound = int(os.environ['SIMO_NON_DO_FIXED_UPPER_CENTS881'])
-            check(bound > 0)
-            fixed = max(fixed, number(bound+invoice['non_transfer_cents']))
-            extra = number(extra+number(invoice['bandwidth_cents']))
+        cost_now = int(clock())
+        check(0 <= cost_now - now <= 90 and month(cost_now) == month(now))
+        fixed, extra = _report_costs(terms, cost_now, loss, invoice)
         terms_policy=Policy(fixed,extra,5000,200*GIB)
         settled=settlement(secret,reserve_cents=terms['invoice_reserve_cents'])
         totals=report893(terms_policy,now,lambda sub:stripe_read(secret,sub),settled,get)
@@ -183,7 +211,7 @@ def _check(root, clock=time.time):
             print('SIMO VPN billing watch', json.dumps({k:record[k] for k in keys}),
                   'traffic authorization unchanged', flush=True)
         prev_invoice=old.get('invoice899',{})
-        keys899=('state','month','non_transfer_cents','bandwidth_cents','credits_ignored_cents')
+        keys899=('state','month','non_transfer_cents','bandwidth_cents','credits_ignored_cents','unexpected_products901')
         if any(record['invoice899'].get(k)!=prev_invoice.get(k) for k in keys899):
             print('SIMO invoice 899:',json.dumps({k:record['invoice899'].get(k) for k in keys899}),
                   'preview only; traffic authorization unchanged',flush=True)

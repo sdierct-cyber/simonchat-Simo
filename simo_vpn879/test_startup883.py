@@ -1,5 +1,8 @@
 """Offline only. Temporary databases and synthetic Stripe responses."""
 import base64
+import os
+import json
+from copy import deepcopy
 import tempfile
 import unittest
 from pathlib import Path
@@ -36,8 +39,8 @@ class Startup(unittest.TestCase):
 
     def test_first(self):
         r=self.run_case()
-        self.assertEqual((r['bytes'],r['reason'],r['budget_cents']),({1:GIB},'included_only',0))
-        self.assertLess(r['modeled_margin_bps'],0)
+        self.assertEqual((r['bytes'],r['reason'],r['budget_cents']),({},'margin_hold',0))
+        self.assertFalse(r['startup_margin_exception'])
 
     def test_unpaid(self):
         self.assertFalse(self.run_case(0)['bytes'])
@@ -45,9 +48,12 @@ class Startup(unittest.TestCase):
 
     def test_boundary(self):
         self.assertFalse(self.run_case(included=201*GIB)['bytes'])
-        r=self.run_case(included=201*GIB+100)
-        self.assertEqual(r['bytes'],{1:80})
         self.assertFalse(self.run_case(included=201*GIB+100)['bytes'])
+        # Exactly 80 bytes available after the overhead reserve, funded at zero overage budget.
+        self.db=self.root/'funded-boundary'; growth.init(self.db)
+        r=self.run_case(20,net=700,included=201*GIB+100, suite_room=0)
+        self.assertEqual(sum(r['bytes'].values()),80)
+        self.assertFalse(self.run_case(20,net=700,included=201*GIB+100,suite_room=0)['bytes'])
 
     def test_hold(self):
         for k in [dict(complete=False),dict(used=0),dict(included=0),
@@ -71,13 +77,13 @@ class Startup(unittest.TestCase):
         self.assertEqual(self.run_case(20,899)['budget_cents'],b['budget_cents'])
         c=self.run_case(1)
         self.assertEqual(c['budget_cents'],0)
-        self.assertEqual(set(c['bytes']),{1})
+        self.assertFalse(c['bytes'])
         self.assertFalse(self.run_case(0)['bytes'])
 
     def test_account_max(self):
-        r=self.run_case(block=40000000000)
+        r=self.run_case(20,net=999,block=40000000000,included=2000*GIB)
         self.assertEqual(r['bytes'][1],40000000000)
-        self.assertFalse(self.run_case()['bytes'])
+        self.assertNotIn(1,self.run_case(20,net=999,included=2000*GIB)['bytes'])
 
     def test_costs(self):
         self.p=Policy(4000,2000,5000,200*GIB)
@@ -112,24 +118,53 @@ class Startup(unittest.TestCase):
         sub=dict(id='sub_A',customer='cus_A',livemode=True,status='active',current_period_end=t+5000,
                  latest_invoice=invoice,metadata=dict(simo_product='security_plus',simo_security_binding=token),
                  items=dict(has_more=False,data=[dict(price=price,quantity=1)]))
-        lookup=lambda _:dict(id=1,google_sub='abc')
-        retrieve=lambda _:sub
-        snap=self.args(2)
-        snap.update(roster=roster,rows=[x['enrollment'] for x in roster],lookup=lookup,retrieve=retrieve,
-                    settled=lambda i:net_receipts(i,invoice,reserve_cents=100),
+        # 40 paid suite accounts, only 20 enrolled VPN devices. This exercises
+        # the actual suite gross margin with a $1 invoice reserve; no mocked margin.
+        roster=[]; subscriptions={}; invoices={}; users={}
+        with billing.dbopen(path) as db:
+            db.execute('DELETE FROM accounts')
+            for uid in range(1,41):
+                email=f'paid{uid}@example.invalid'; customer=f'cus_{uid}'; subid=f'sub_{uid}'; invid=f'in_{uid}'; chargeid=f'ch_{uid}'; bind=token+str(uid)
+                db.execute('INSERT INTO accounts(uid,email,customer,subscription,binding,status,paid_until) VALUES(?,?,?,?,?,?,?)',(uid,email,customer,subid,bind,'active',t+5000))
+                su=deepcopy(sub); iv=su['latest_invoice']; charge=iv['charge']
+                su.update(id=subid,customer=customer); su['metadata']['simo_security_binding']=bind; iv.update(id=invid,customer=customer); charge.update(id=chargeid,invoice=invid,customer=customer); charge['balance_transaction']['source']=chargeid
+                subscriptions[subid]=su; invoices[invid]=iv; users[email]=dict(id=uid,google_sub='abc')
+                if uid<=20:
+                    roster.append(dict(enrollment=dict(e,uid=uid,email=email),public_key=key(uid+1),address='10.77.84.'+str(uid+1)))
+        path.chmod(0o600)
+        lookup=users.get; retrieve=subscriptions.__getitem__
+        snap=self.args(20)
+        # Exercise the proposed standing all-billed path: never credit free transfer.
+        snap.update(included=0,all_transfer_billed888=True)
+        snap.update(roster=roster,rows=[x['enrollment'] for x in roster],lookup=lookup,retrieve=retrieve,suite_retrieve=retrieve,
+                    settled=lambda i:net_receipts(i,invoices[i],reserve_cents=100),
                     provider_reconciled=True,costs_reconciled=True,refunds_reconciled=True,
-                    cost_stamp=t,fixed_cents=4000,other_direct_cents=0,unrecovered_losses_cents=0)
+                    provider_observed_at=t,cost_stamp=t,fixed_cents=4000,other_direct_cents=0,unrecovered_losses_cents=0)
         target=self.root/'grant'
-        with patch.object(billing,'config',return_value=('live',None,None,{'monthly':'price_A'},path,'')):
+        costs=json.dumps(dict(month='standing',reviewed=True,no_new_paid_services=True,browser_cents=0,family_cents=0,antivirus_cents=0,other_cents=0))
+        with patch.object(billing,'config',return_value=('live',None,None,{'monthly':'price_A'},path,'')), patch.dict(os.environ,SIMO_OWNER_EMAIL='owner@example.invalid',SIMO_SUITE_COSTS=costs,SIMO_VPN_PAID880='true'):
             def publish():
                 raw=lease.issue(signer,roster,lookup,('vpn',),retrieve,server_key=key(1),subnet=binding['subnet'],now=t)
                 return delivery.publish(target,self.db,self.p,lambda:snap,signer,raw,binding,clock=lambda:t)
+            # Real signed grant + live-account fixture path: fail serialization
+            # before publication, then prove only that reservation was released.
+            with patch.object(delivery,'pack',side_effect=ValueError('synthetic packing failure')):
+                self.assertEqual(publish()['state'],'hold')
+            with growth.connection(self.db) as db:
+                rows=db.execute('SELECT reserved,final FROM charges WHERE stamp=?',(t,)).fetchall()
+                self.assertEqual(len(rows),20)
+                self.assertTrue(all(reserved==GIB and final==0 for reserved,final in rows))
+            self.assertFalse(target.exists())
+            t+=1
+            snap.update(stamp=t,cost_stamp=t,provider_observed_at=t)
             self.assertEqual(publish()['state'],'published')
-            self.assertEqual(delivery.unpack(target.read_bytes(),signer.public_key(),binding,t)[-1],[(1,GIB,['10.77.84.2'])])
-            for obj,k,v in [(ch,'refunded',True),(bt,'status','pending'),(sub,'status','canceled'),
+            groups=delivery.unpack(target.read_bytes(),signer.public_key(),binding,t)[-1]
+            self.assertEqual(len(groups),20); self.assertEqual(groups[0],(1,GIB,['10.77.84.2']))
+            first=subscriptions['sub_1']; first_charge=first['latest_invoice']['charge']
+            for obj,k,v in [(first_charge,'refunded',True),(first_charge['balance_transaction'],'status','pending'),(first,'status','canceled'),
                             (snap,'provider_reconciled',False),(snap,'cost_stamp',1)]:
                 t+=1
-                snap['stamp']=t
+                snap.update(stamp=t,cost_stamp=t,provider_observed_at=t)
                 with patch.dict(obj,{k:v}):
                     self.assertEqual(publish()['state'],'hold')
                     self.assertFalse(target.exists())

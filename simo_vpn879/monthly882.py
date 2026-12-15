@@ -32,6 +32,9 @@ def limits(meter, now):
     from .activation880 import ANCHOR_FIELDS
     from .gateway_publish877 import unique_object
     meter_payload(meter, now)
+    from .standing901 import configured, limits as standing_limits
+    if configured():
+        return standing_limits(meter, now)
     raw = _policy_text(meter)
     check(len(raw) <= 4096)
     a = json.loads(raw, object_pairs_hook=unique_object)
