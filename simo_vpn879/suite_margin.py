@@ -27,8 +27,17 @@ def reviewed_costs(raw, now):
     from .simo_growth873 import month
     check(isinstance(raw,str) and len(raw)<=2048)
     data = json.loads(raw,object_pairs_hook=unique_object)
-    check(type(data) is dict and set(data)==CATEGORIES | {'month','reviewed'})
-    check(data['reviewed'] is True and data['month']==month(now))
+    check(type(data) is dict)
+    # Standing policy is an explicit owner-approved expense ceiling, not
+    # automatically rolled historical actuals. Until separate paid services
+    # are approved, only a zero incremental-cost standing policy is supported.
+    if data.get('month') == 'standing':
+        check(set(data)==CATEGORIES | {'month','reviewed','no_new_paid_services'})
+        check(data['reviewed'] is True and data['no_new_paid_services'] is True)
+        check(all(number(data[k]) == 0 for k in CATEGORIES))
+    else:
+        check(set(data)==CATEGORIES | {'month','reviewed'})
+        check(data['reviewed'] is True and data['month']==month(now))
     return number(sum(number(data[k]) for k in CATEGORIES))
 
 
@@ -148,7 +157,10 @@ def readiness():
     now=int(time.time())
     try:
         reviewed_costs(os.environ[KEY],now)
-        result['costs']='Current month configured'
+        if json.loads(os.environ[KEY])['month']=='standing':
+            result['costs']='Standing zero-additional-expense ceiling; new paid services require review'
+        else:
+            result['costs']='Current month configured'
     except Exception:
         pass
     try:
