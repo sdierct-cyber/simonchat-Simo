@@ -1,0 +1,135 @@
+"""Read-only billing checks on authenticated meter receipts while sales of VPN traffic are on hold.
+
+The local watch file only coordinates workers. No authorization path reads it.
+Never create a provider anchor, monthly limits, customer record or quota here.
+"""
+import fcntl
+import json
+import os
+import stat
+import threading
+import time
+
+from . import cost881
+from .activation880 import policy
+from .gateway_publish877 import atomic, read
+from .vpn_worker import private_path
+
+INTERVAL = 900
+_busy = threading.Lock()
+
+
+def _probe(now):
+    try:
+        terms = policy(os.environ['SIMO_VPN_POLICY880'])
+        floor, stamp = cost881.cost_observation(terms, {'fixed_cents': 0}, now)
+        return ('within_provisional_limit' if floor <= terms['fixed_cents']
+                else 'over_budget'), stamp
+    except Exception as exc:
+        return cost881._reason(exc), None
+
+
+def _suite893(root, now, provider_stamp, *, clock=time.time):
+    """Independent owner reporting only; never used to issue a signed lease."""
+    from .simo_vpn_budget869 import Policy, GIB, check, number
+    from .simo_growth873 import month
+    from .gateway_publish877 import lookup, stripe_read, unique_object
+    from .simo_stripe_settlement876 import settlement
+    from .simo_reconcile878 import losses
+    from .suite_margin import report893, reviewed_costs, KEY
+    try:
+        check(0<=now-number(provider_stamp)<=86400)
+        check(os.getenv('SIMO_VPN_PAID880')!='true')
+        terms=policy(os.environ['SIMO_VPN_POLICY880'])
+        check(terms['fixed_cents']>=4000)
+        # Fail before Stripe I/O for an unreviewed month or missing credential.
+        reviewed_costs(os.environ[KEY],now)
+        secret=os.environ['SIMO_VPN_STRIPE_READ_KEY']
+        check(secret.startswith('rk_live_'))
+        import simo_security_billing816 as billing
+        check(billing.config(allow_closed_live=True)[0]=='live')
+        base=json.loads(read(root/'issuer.json',32768),object_pairs_hook=unique_object)
+        get=lookup(base['users_db'])
+        # Account-wide negative movements are conservative (can double count).
+        loss=number(losses(secret,now))
+        terms_policy=Policy(terms['fixed_cents'],number(terms['other_cost_cents']+loss),5000,200*GIB)
+        settled=settlement(secret,reserve_cents=terms['invoice_reserve_cents'])
+        totals=report893(terms_policy,now,lambda sub:stripe_read(secret,sub),settled,get)
+        end=int(clock())
+        check(0<=end-now<=90 and month(end)==month(now) and 0<=end-provider_stamp<=86400)
+        return dict(state='reviewed_estimate',month=month(now),observed_at=end,totals=totals)
+    except Exception:
+        return dict(state='hold')
+
+
+def _check(root, clock=time.time):
+    root = private_path(root, True)
+    if root.resolve() != root:
+        raise ValueError('Invalid watch directory')
+    target = root / 'billing-watch.json'
+    fd = os.open(root / 'billing-watch.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'r+b') as lock:
+        s = os.fstat(fd)
+        if (not stat.S_ISREG(s.st_mode) or s.st_uid != os.geteuid()
+                or s.st_nlink != 1 or s.st_mode & 0o077):
+            raise ValueError('Unsafe watch lock')
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        now = int(clock())
+        old = {}
+        if target.exists() or target.is_symlink():
+            old = json.loads(read(target, 2048))
+            if now - old['attempted_at'] < INTERVAL:
+                return
+        # Reserve before I/O, including on worker termination or provider errors.
+        record = dict(attempted_at=now, cost_check='pending')
+        atomic(target, json.dumps(record).encode())
+        result, stamp = _probe(now)
+        record.update(cost_check=result, provider_generated_at=stamp,
+                      monthly_policy_present=bool(os.getenv('SIMO_VPN_MONTH882')),
+                      enrollment_switch=os.getenv('SIMO_VPN_CUSTOMER_ENROLL884') == 'true',
+                      endpoint_present=bool(os.getenv('SIMO_VPN_ENDPOINT884')))
+        # Preserve the original billing result even if suite reporting fails.
+        # Commit the existing result before the optional second read-only stage.
+        atomic(target, json.dumps(record).encode())
+        if result == 'within_provisional_limit':
+            try:
+                record['suite893'] = _suite893(root, now, stamp, clock=clock)
+            except Exception:
+                record['suite893'] = {'state':'hold'}
+        else:
+            record['suite893'] = {'state':'hold'}
+        atomic(target, json.dumps(record).encode())
+        keys = ('cost_check','monthly_policy_present','enrollment_switch','endpoint_present')
+        if any(record[k] != old.get(k) for k in keys):
+            print('SIMO VPN billing watch', json.dumps({k:record[k] for k in keys}),
+                  'traffic authorization unchanged', flush=True)
+        if record['suite893']['state'] != old.get('suite893',{}).get('state'):
+            print('SIMO suite 893: '+record['suite893']['state']+'; traffic authorization unchanged',flush=True)
+
+
+def _worker(root):
+    try:
+        _check(root)
+    except Exception:
+        print('SIMO VPN billing watch unavailable', flush=True)
+    finally:
+        _busy.release()
+
+
+def schedule(root):
+    """Never wait for provider I/O or allow one slow request to queue tasks."""
+    if (os.getenv('SIMO_VPN_PAID880') == 'true'
+            or os.getenv('SIMO_VPN_CONNECT879') != 'true'
+            or not os.getenv('SIMO_DO_BALANCE_TOKEN881')
+            or os.getenv('SIMO_VPN_BILLING_WATCH', 'true') != 'true'):
+        return
+    if not _busy.acquire(blocking=False):
+        return
+    try:
+        threading.Thread(target=_worker, args=(root,), name='vpn-billing-watch', daemon=True).start()
+    except Exception:
+        _busy.release()
+        raise
