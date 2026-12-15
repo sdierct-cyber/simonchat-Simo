@@ -62,16 +62,60 @@ def guard_batch(doc, groups, ttl):
     return '\n'.join(lines)+'\n'
 
 
+
+def _wg_port894():
+    import subprocess
+    return int(subprocess.check_output(
+        ["/usr/bin/wg", "show", "simo0", "listen-port"],
+        text=True, timeout=5
+    ).strip())
+
+def aggregate_egress894(groups, ttl, port, table="simo_quota874"):
+    check(type(ttl) is int and 0 <= ttl <= 115)
+    check(type(port) is int and 1 <= port <= 65535)
+    check(table in ("simo_quota874", "simo_probe894"))
+    t = "inet " + table
+    lines = [
+        f"add chain {t} egress894 {{ type filter hook postrouting priority 99; policy accept; }}",
+        f"add chain {t} exhausted894",
+        f'add rule {t} exhausted894 iifname "simo0" drop',
+        f"add rule {t} exhausted894 udp sport {port} drop"
+    ]
+    if groups and ttl:
+        limit = sum(n for _, n, _ in groups)
+        check(0 < limit <= 10**15)
+        lines += [
+            f"add quota {t} wire894 {{ over {limit} bytes; }}",
+            f"add set {t} active894 {{ type inet_service; flags timeout; }}",
+            f"add element {t} active894 {{ {port} timeout {ttl}s }}",
+            f'add rule {t} egress894 oifname "eth0" quota name wire894 jump exhausted894',
+            f'add rule {t} egress894 oifname "eth0" udp sport {port} udp sport @active894 return',
+            f'add rule {t} egress894 oifname "eth0" udp sport {port} drop'
+        ]
+    else:
+        lines += [
+            f'add rule {t} egress894 oifname "eth0" jump exhausted894'
+        ]
+    return "\\n".join(lines).replace("\\n", "\n") + "\n"
+
+
 def replace(groups,ttl,runner=nft):
     check(type(ttl) is int and 0<=ttl<=115)
     # Close the Step 875 gate first on *every* replacement. A changed or absent
     # original guard cannot open traffic even if parsing/installation then fails.
     tables=json.loads(runner(['-j','list','tables']))['nftables']
     exists=any(x.get('table',{}).get('family')=='inet' and x['table'].get('name')=='simo_quota874' for x in tables)
+    try:
+        port=_wg_port894()
+    except Exception:
+        port=None
     closed=rules([],0,exists)
+    if port is not None: closed+=aggregate_egress894([],0,port)
     runner(['--check','--file','-'],data=closed);runner(['--file','-'],data=closed)
     doc=json.loads(runner(['-j','list','table','inet','simo_vpn_guard']))
+    check(port is not None or not (groups and ttl))
     batch=guard_batch(doc,groups,ttl)+rules(groups,ttl,True)
+    if port is not None: batch+=aggregate_egress894(groups,ttl,port)
     runner(['--check','--file','-'],data=batch);runner(['--file','-'],data=batch)
 
 
