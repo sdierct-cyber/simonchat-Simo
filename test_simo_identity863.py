@@ -82,4 +82,59 @@ class Tests(unittest.TestCase):
     def test_permission_refused(self):self.config.chmod(0o644);self.assertFalse(self.status()['can_enroll']);self.assertRaises(Exception,self.enroll)
     def test_initialize_preserves_history(self):self.enroll();self.run_cycle();initialize(self.monitor.path);self.assertEqual(self.attempts(),1);self.assertEqual(self.status()['count'],2)
     def test_invalid_roster(self):self.write(self.roster,[self.e,self.e]);self.assertFalse(self.status()['can_enroll']);self.assertRaises(Exception,self.enroll)
+class SelfEnrollment(unittest.TestCase):
+    def setUp(self):
+        f=self.f=Tests();f.setUp();self.addCleanup(f.doCleanups)
+        self.users=f.p/'users.db'
+        with closing(sqlite3.connect(self.users)) as db,db:
+            db.execute('CREATE TABLE users(id INTEGER PRIMARY KEY,email TEXT,google_sub TEXT)')
+            db.execute('INSERT INTO users VALUES(1,?,?)',(f.email,f.subject))
+        self.users.chmod(0o600)
+        f.c.update(self_enrollment863=True,users_db=str(self.users));f.write(f.config,f.c)
+        f.write(f.roster,[])
+    def enroll(self,adult=True):
+        f=self.f
+        return change(f.config,f.email,f.subject,f.lookup,'enroll',now=f.now,adult_attested=adult)
+    def rows(self):
+        from simo_identity_consent863 import roster
+        return roster(self.f.c,now=self.f.now)
+    def test_no_operator_roster_needed(self):
+        f=self.f;self.assertEqual(f.status()['state'],'not_enrolled');self.assertEqual(self.rows(),[])
+        self.assertEqual(self.enroll(),'enrolled');self.assertEqual(len(self.rows()),1)
+        self.assertEqual(f.run_cycle(rows=self.rows())['checked'],1);self.assertEqual(f.status()['count'],2)
+        self.assertEqual(json.loads(f.roster.read_text()),[])
+        self.assertNotIn(f.email.encode(),f.monitor.path.read_bytes())
+    def test_explicit_adult_consent(self):
+        with self.assertRaises(Denied):self.enroll(False)
+        self.assertEqual(self.rows(),[]);self.assertEqual(self.f.attempts(),0)
+    def test_unpaid_cannot_enroll(self):
+        with b.dbopen(self.f.billing) as db:db.execute("UPDATE accounts SET status='canceled'")
+        with self.assertRaises(Denied):self.enroll()
+        self.assertEqual(self.rows(),[])
+    def test_withdraw_prevents_cached_work(self):
+        f=self.f;self.enroll();old=self.rows();f.withdraw();self.enroll()
+        self.assertEqual(f.run_cycle(rows=old)['checked'],0);self.assertEqual(f.calls,[])
+        self.assertEqual(f.attempts(),0)
+    def test_address_change_requires_new_consent(self):
+        f=self.f;self.enroll();f.run_cycle(rows=self.rows());self.assertEqual(f.status()['count'],2)
+        with closing(sqlite3.connect(self.users)) as db,db:db.execute('UPDATE users SET email=?',('changed@example.invalid',))
+        self.assertEqual(self.rows(),[])
+        self.assertEqual(f.status()['state'],'unavailable')
+        f.withdraw();self.assertEqual(self.rows(),[]);self.assertEqual(f.attempts(),1)
+    def test_legacy_consent_not_silently_promoted(self):
+        f=self.f;f.c['self_enrollment863']=False;f.write(f.config,f.c);f.write(f.roster,[f.e]);f.enroll()
+        f.c['self_enrollment863']=True;f.write(f.config,f.c)
+        self.assertEqual(self.rows(),[])
+        with self.assertRaises(Denied):self.enroll()
+        f.withdraw();self.assertEqual(self.enroll(),'enrolled')
+    def test_subscription_canceled_after_enroll(self):
+        f=self.f;self.enroll();old=self.rows()
+        with b.dbopen(f.billing) as db:db.execute("UPDATE accounts SET status='canceled'")
+        self.assertEqual(f.run_cycle(rows=old)['checked'],0);self.assertEqual(f.calls,[])
+        self.assertTrue(f.status()['can_withdraw']);f.withdraw();self.assertEqual(self.rows(),[])
+    def test_provider_budget_still_enforced(self):
+        f=self.f;self.enroll();f.monitor.daily=0
+        self.assertEqual(f.run_cycle(rows=self.rows())['deferred'],1)
+        self.assertEqual(f.calls,['stripe']);self.assertEqual(f.attempts(),0)
+
 if __name__=='__main__':unittest.main()

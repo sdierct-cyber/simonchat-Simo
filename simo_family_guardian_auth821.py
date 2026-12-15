@@ -1,4 +1,4 @@
-"""Sandbox-only guardian grant adapter; existing Google login remains separate.
+"""Restricted guardian grant adapter; existing Google login remains separate.
 Authlib must verify OIDC signature, nonce, state, issuer and audience. No raw
 JWT decoding, passwords, synthetic auth_time or provider tokens are retained.
 """
@@ -11,7 +11,7 @@ from simo_family737 import reauth
 from simo_family737.grants754 import Ledger
 from simo_family737.simo_family_identity import identity_from_verified_claims
 from simo_family737.simo_family_guardians import GuardianDenied
-from simo_family_cloud820 import sandbox_factory, register_guardian_api, register_device_api
+from simo_family_cloud820 import cloud_factory, register_guardian_api, register_device_api, cloud_mode
 
 PENDING=reauth.PENDING
 GRANT='family821_grant'
@@ -85,7 +85,7 @@ class GuardianAuth:
         return email,ident
 
 def register(app,oauth,account_lookup,audience):
-    """Explicit sandbox feature gate. Register before Flask starts serving.
+    """Explicit restricted pilot feature gate. Register before Flask starts serving.
     The original callback handles every ordinary login unchanged. The family
     branch reuses the existing registered redirect URI without logging in a
     different user or changing the existing AI/Stripe session.
@@ -93,7 +93,7 @@ def register(app,oauth,account_lookup,audience):
     from flask import request,session,redirect,abort,make_response
     from functools import wraps
     def enabled():return os.getenv('SIMO_FAMILY_CLOUD_PILOT')=='true'
-    def factory():return sandbox_factory(os.getenv('SIMO_FAMILY_CLOUD_DB',''),account_lookup)
+    def factory():return cloud_factory(os.getenv('SIMO_FAMILY_CLOUD_DB',''),account_lookup)
     auth=GuardianAuth(factory,audience)
     def safe_response(text,status):
         r=make_response(text,status);r.headers.update({'Cache-Control':'no-store','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'"});return r
@@ -139,7 +139,7 @@ def register(app,oauth,account_lookup,audience):
         if enabled() and request.endpoint=='simo_security_customer' and request.host=='simonchat.ai':
             try:auth.access(session);visible=True
             except Exception:pass
-        return {'family823_visible':visible}
+        return {'family823_visible':visible,'family904_mode':cloud_mode() if visible else 'unavailable'}
     register_guardian_api(app,factory,lambda:auth.resolve(session))
     register_device_api(app,factory,os.getenv('SIMO_FAMILY_CLOUD_EXTENSION_ID',''))
     from simo_family_guardian_page821 import register_page

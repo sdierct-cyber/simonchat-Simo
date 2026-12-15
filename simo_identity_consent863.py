@@ -1,7 +1,7 @@
 """Step 863: explicit account consent on the existing private monitor database.
 No provider calls, automatic enrollment, or billing changes. Linux pilot only.
 """
-import json, os, re, secrets, sqlite3, stat, time
+import hashlib, json, os, re, secrets, sqlite3, stat, time
 from contextlib import closing, contextmanager
 from pathlib import Path
 from simo_security_entitlements828 import authorize, Denied
@@ -32,7 +32,50 @@ def configuration(raw, *, active=True):
     return c,p
 
 
-def roster(c):
+def self_mode(c):
+    # Explicit operator-wide approval, not a request-controlled flag.
+    return c.get('self_enrollment863') is True
+
+
+def self_record(c,a,subject,now,expected_email=None):
+    # Read the same private users database as the scheduler. Bind the verified
+    # account and subject, not an arbitrary email supplied to the endpoint.
+    users=private_file(c['users_db'])
+    with closing(sqlite3.connect(users.as_uri()+'?mode=ro',uri=True,timeout=2)) as db:
+        rows=db.execute('SELECT id,email,google_sub FROM users WHERE id=? LIMIT 2',(int(a),)).fetchall()
+    if len(rows)!=1:raise Denied()
+    uid,email,sub=rows[0]
+    if (str(uid)!=a or sub!=subject or not isinstance(email,str) or not email
+        or email!=email.strip().lower() or (expected_email is not None and email!=expected_email)):
+        raise Denied()
+    # Approval comes from the explicitly enabled self-enrollment policy; adult
+    # attestation and consent must be recorded separately before worker use.
+    return dict(uid=uid,email=email,subject=sub,feature='identity',approved=True,
+                verified=True,adult=True,consent=True,expires=now+86400*30)
+
+
+def address_digest(email):
+    return hashlib.sha256(email.encode('utf-8')).hexdigest()
+
+
+def self_binding(db,a,subject,generation):
+    return db.execute('SELECT address_digest FROM identity_self863 WHERE account=? AND subject=? AND generation=?',(a,subject,generation)).fetchone()
+
+
+def roster(c, *, now=None):
+    if self_mode(c):
+        now=int(time.time()) if now is None else now
+        with connect(private_file(c['db'])) as db:
+            rows=db.execute('SELECT c.account,c.subject,c.generation,s.address_digest FROM identity_consent863 c JOIN identity_self863 s ON c.account=s.account AND c.subject=s.subject AND c.generation=s.generation').fetchall()
+        if len(rows)>MAX_ACCOUNTS:raise Unavailable()
+        result=[]
+        for a,subject,generation,digest in rows:
+            try:row=self_record(c,a,subject,now)
+            except Denied:continue
+            if digest!=address_digest(row['email']):continue
+            row['self_generation']=generation
+            result.append(row)
+        return result
     rows=json.loads(private_file(c['roster'],131072).read_text(encoding='utf-8'))
     if not isinstance(rows,list) or len(rows)>MAX_ACCOUNTS or any(not isinstance(r,dict) for r in rows):raise Unavailable()
     ids=[r.get('uid') for r in rows]
@@ -50,6 +93,7 @@ def connect(p, *, write=False, initialize=False):
         if initialize:
             if not write:raise Unavailable()
             db.execute('CREATE TABLE IF NOT EXISTS identity_consent863 (account TEXT PRIMARY KEY, subject TEXT NOT NULL, since INTEGER NOT NULL, generation TEXT NOT NULL)')
+            db.execute('CREATE TABLE IF NOT EXISTS identity_self863 (account TEXT PRIMARY KEY, subject TEXT NOT NULL, generation TEXT NOT NULL, address_digest TEXT NOT NULL)')
         if {x[1] for x in db.execute('PRAGMA table_info(identity_consent863)')}!={'account','subject','since','generation'}:raise Unavailable()
         yield db
 
@@ -68,7 +112,8 @@ def binding(email, subject, lookup):
 
 def eligible(c,email,subject,lookup,now):
     a=binding(email,subject,lookup)
-    rows=[r for r in roster(c) if str(r['uid'])==a and r.get('email')==email and r.get('subject')==subject]
+    rows=([self_record(c,a,subject,now,email)] if self_mode(c) else
+          [r for r in roster(c) if str(r['uid'])==a and r.get('email')==email and r.get('subject')==subject])
     if len(rows)!=1:raise Denied()
     # Existing operator approval/adult verification AND paid entitlement remain mandatory.
     grant=authorize('identity',rows[0],lookup,('identity',),now=now)
@@ -82,25 +127,34 @@ def current(db,a,subject,generation=None):
     return row
 
 
-def change(raw,email,subject,lookup,action,*,now=None):
+def change(raw,email,subject,lookup,action,*,now=None,adult_attested=False):
     now=int(time.time()) if now is None else now
     if type(now) is not int or now<0 or action not in ('enroll','withdraw'):raise Unavailable()
     a=binding(email,subject,lookup)
     c,p=configuration(raw,active=action=='enroll')
-    if action=='enroll' and eligible(c,email,subject,lookup,now)!=a:raise Denied()
+    if action=='enroll':
+        if self_mode(c) and adult_attested is not True:raise Denied()
+        if eligible(c,email,subject,lookup,now)!=a:raise Denied()
     with connect(p,write=True) as db:
         existing=current(db,a,subject)
         if action=='withdraw':
             db.execute('DELETE FROM identity_consent863 WHERE account=? AND subject=?',(a,subject))
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='identity_self863'").fetchone():
+                db.execute('DELETE FROM identity_self863 WHERE account=? AND subject=?',(a,subject))
             # Account IDs cannot be supplied by the request. Do not erase a different bound account.
             if existing:db.execute('DELETE FROM status WHERE account=?',(a,))
             return 'withdrawn'
-        if existing:return 'enrolled'
+        if existing:
+            if self_mode(c) and self_binding(db,a,subject,existing[1])!=(address_digest(email),):raise Denied()
+            return 'enrolled'
         if db.execute('SELECT COUNT(*) FROM identity_consent863').fetchone()[0]>=MAX_ACCOUNTS:raise Unavailable()
         # A changed subject requires operator review; never replace someone else's consent.
         if db.execute('SELECT 1 FROM identity_consent863 WHERE account=?',(a,)).fetchone():raise Denied()
         db.execute('DELETE FROM status WHERE account=?',(a,))
-        db.execute('INSERT INTO identity_consent863 VALUES (?,?,?,?)',(a,subject,now,secrets.token_hex(16)))
+        generation=secrets.token_hex(16)
+        db.execute('INSERT INTO identity_consent863 VALUES (?,?,?,?)',(a,subject,now,generation))
+        if self_mode(c):
+            db.execute('INSERT INTO identity_self863 VALUES (?,?,?,?)',(a,subject,generation,address_digest(email)))
         return 'enrolled'
 
 
@@ -111,7 +165,12 @@ def view(raw,email,subject,lookup,*,now=None):
         a=binding(email,subject,lookup);c,p=configuration(raw,active=False)
         with connect(p) as db:
             row=current(db,a,subject)
-            out.update(enrolled=bool(row),can_withdraw=bool(row))
+            out.update(enrolled=bool(row),can_withdraw=bool(row),self_enrollment=self_mode(c))
+            if self_mode(c):
+                # Refuse to offer enrollment until the additive consent schema
+                # has been explicitly initialized by the operator.
+                db.execute('SELECT account,address_digest FROM identity_self863 LIMIT 0')
+                if row and self_binding(db,a,subject,row[1])!=(address_digest(email),):return out
             if c.get('enabled') is not True or c.get('provider_terms_approved') is not True:return out
             try:eligible(c,email,subject,lookup,now)
             except Denied:return out

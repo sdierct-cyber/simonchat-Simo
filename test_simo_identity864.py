@@ -66,3 +66,24 @@ class Preflight(unittest.TestCase):
     def test_missing_key(self):
         del os.environ["SIMO_IDENTITY_HIBP_KEY"]
         self.assertIn("breach_key_missing", self.check()["blockers"])
+
+    def test_self_enrollment_reaches_scheduler(self):
+        f=self.f
+        f.withdraw()
+        f.c['self_enrollment863']=True
+        f.write(f.roster,[])
+        f.write(f.config,f.c)
+        from simo_identity_consent863 import change
+        change(f.config,f.email,f.subject,f.lookup,'enroll',now=f.now,adult_attested=True)
+        result=self.check()
+        self.assertEqual((result['blockers'],result['due'],result['remaining_today']),([],1,1))
+
+    def test_self_enrollment_missing_migration_holds(self):
+        f=self.f
+        f.withdraw()
+        f.c['self_enrollment863']=True
+        f.write(f.config,f.c)
+        with closing(sqlite3.connect(f.monitor.path)) as db,db:
+            db.execute('DROP TABLE identity_self863')
+        self.assertFalse(f.status()['can_enroll'])
+        self.assertIn('private_roster_or_users',self.check()['blockers'])
