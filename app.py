@@ -5416,6 +5416,24 @@ def simo_is_simo_product_discussion(user_message: str, history) -> bool:
     return bool(re.search(r"\b(?:simo|simonchat\.ai|simo connect)\b", recent, re.I))
 
 
+def _simo_identity_question827(message):
+    """Narrow factual product questions only; do not hijack writing or general chat."""
+    if not isinstance(message, str) or len(message) > 240:
+        return False
+    text = ' '.join(message.casefold().strip().split()).rstrip('?.!').strip()
+    return bool(re.fullmatch(
+        r'(?:what|which) (?:identity protection|identity monitoring|identity protection features) '
+        r'does simo(?: security)? (?:provide|offer|have|include|support)'
+        r'|does simo(?: security)? (?:provide|offer|have|include|support) '
+        r'(?:identity protection|identity monitoring|automatic identity monitoring|dark web monitoring|dark-web monitoring)'
+        r'|(?:what is|tell me about|explain) simo(?: security)? identity protection'
+        r'|is (?:identity monitoring|automatic identity monitoring|identity protection) '
+        r'(?:active|enabled|available) (?:in|on|with) simo(?: security)?'
+        r'|does simo(?: security)? (?:monitor my identity|monitor my email|monitor the dark web|check for exposed passwords)'
+        r'|how does simo(?: security)? (?:protect my identity|handle identity protection)',
+        text))
+
+
 def simo_full_feature_inventory_reply() -> str:
     """Authoritative list cannot accidentally omit newly listed beta features."""
     rows = [f"{i}. **{title}** — {description}" for i, (title, description) in enumerate(SIMO_PRODUCT_FEATURE_CATALOG, 1)]
@@ -8312,6 +8330,23 @@ Do not default to an unrelated generic business type.
 
         elif route["route_type"] in {"verified", "candidate", "concept", "unsupported"}:
             assistant_text = route["reply"]
+
+        elif (not has_image and not builder_request
+              and _simo_identity_question827(user_message)):
+            # Factual product status comes from the maintained registry, never
+            # an unverified model inference or an account-specific disclosure.
+            if env_bool("SIMO_SECURITY_CUSTOMER_ENABLED", False):
+                from simo_security_registry827 import answer as _identity_answer827
+                assistant_text = _identity_answer827("identity", {}, {}) + (
+                    "\n\nOpen the [SIMO Security Center](https://simonchat.ai/simo-security) "
+                    "for the optional free external password exposure checker. "
+                    "Never share passwords in chat."
+                )
+            else:
+                assistant_text = (
+                    "SIMO's customer Security Center is not enabled on this server. "
+                    "Live identity monitoring is not established. Never share passwords in chat."
+                )
 
         elif simo_is_full_feature_inventory_request(user_message):
             # Exact self-inventory is generated from the reviewed catalog,
