@@ -5,6 +5,7 @@ never from request JSON, headers, or client-supplied timestamps.
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+import os
 import re
 import secrets
 import sqlite3
@@ -24,11 +25,19 @@ class VerifiedIdentity:
     issuer: str
     subject: str
     authenticated_at: int
+    # Issuer identifies the account namespace; method identifies the actual
+    # recent verification. No fabricated Google authentication timestamp.
+    method: str = 'google'
     # A lab fixture/adapter contract, NOT proof of identity by itself.
 
 
 def _identity(identity, now, fresh=False):
     if (type(identity) is not VerifiedIdentity or identity.issuer != 'https://accounts.google.com'
+            or identity.method not in ('google', 'owner_shell')
+            or (identity.method == 'owner_shell' and (
+                os.getenv('SIMO_FAMILY_CLOUD_MODE') != 'owner-test'
+                or os.getenv('SIMO_FAMILY_OWNER_TEST911') != 'true'
+                or os.getenv('SIMO_FAMILY_CLOUD_PILOT') != 'true'))
             or not isinstance(identity.subject, str)
             or not re.fullmatch(r'[A-Za-z0-9_-]{1,255}', identity.subject)
             or type(identity.authenticated_at) is not int
