@@ -20,14 +20,17 @@ from simo_family737.simo_family_renewal import renew
 
 APP_ID = 820031
 LIVE_APP_ID = 904031
+OWNER_MODE = "owner-test"
+OWNER_APP_ID = 911031
 LIVE_MODE = "live-pilot"
 MAX_MINUTE = 120
 MAX_DAY = 6000
 
 
-def pilot_path(path, *, live=False):
+def pilot_path(path, *, live=False, owner_test=False):
+    if owner_test and not live: raise GuardianDenied("Private directory required.")
     p = Path(path)
-    if not p.is_absolute() or p.name != 'simo-family-guardians-lab.db' or p.parent.name != ('family904-live-pilot' if live else 'family820-sandbox') or not p.parent.is_dir() or p.parent.is_symlink() or p.is_symlink() or p.parent.resolve() != p.parent:
+    if not p.is_absolute() or p.name != 'simo-family-guardians-lab.db' or p.parent.name != ('family911-owner' if owner_test else 'family904-live-pilot' if live else 'family820-sandbox') or not p.parent.is_dir() or p.parent.is_symlink() or p.is_symlink() or p.parent.resolve() != p.parent:
         raise GuardianDenied('Dedicated cloud pilot database required.')
     if p.exists() and (not p.is_file() or p.stat().st_nlink != 1):
         raise GuardianDenied('Invalid database.')
@@ -39,15 +42,15 @@ def pilot_path(path, *, live=False):
     return p
 
 
-def provision(path, *, live=False):
+def provision(path, *, live=False, owner_test=False):
     """Explicit offline initialization; no startup migration or live DB reuse."""
-    p = pilot_path(path, live=live)
+    p = pilot_path(path, live=live, owner_test=owner_test)
     if p.exists():
         raise GuardianDenied('Existing database; do not replace.')
     initialize_new(p)
     if live: os.chmod(p, 0o600)
     with _transaction(p, write=True) as db:
-        db.execute(f'PRAGMA application_id={LIVE_APP_ID if live else APP_ID}')
+        db.execute(f'PRAGMA application_id={OWNER_APP_ID if owner_test else LIVE_APP_ID if live else APP_ID}')
         db.execute('CREATE TABLE cloud_bindings (family_id TEXT PRIMARY KEY REFERENCES lab_families(family_id) ON DELETE CASCADE, uid INTEGER NOT NULL UNIQUE, email TEXT NOT NULL UNIQUE, subject TEXT NOT NULL UNIQUE)')
         db.execute('CREATE TABLE cloud_admission (scope TEXT PRIMARY KEY, bucket INTEGER NOT NULL, count INTEGER NOT NULL CHECK(count>=0))')
         db.execute('CREATE TABLE cloud_clock (id INTEGER PRIMARY KEY CHECK(id=1), stamp INTEGER NOT NULL)')
@@ -55,14 +58,14 @@ def provision(path, *, live=False):
 
 
 class FamilyCloud:
-    def __init__(self, path, lookup, entitlement, clock=time.time, *, live=False):
-        self.path = pilot_path(path, live=live)
+    def __init__(self, path, lookup, entitlement, clock=time.time, *, live=False, owner_test=False):
+        self.path = pilot_path(path, live=live, owner_test=owner_test)
         self.live = live
         self.lookup = lookup
         self.entitlement = entitlement
         self.clock = clock
         with _transaction(self.path) as db:
-            if db.execute('PRAGMA application_id').fetchone()[0] != (LIVE_APP_ID if live else APP_ID):
+            if db.execute('PRAGMA application_id').fetchone()[0] != (OWNER_APP_ID if owner_test else LIVE_APP_ID if live else APP_ID):
                 raise GuardianDenied('Cloud database not initialized.')
             db.execute('SELECT family_id FROM cloud_bindings LIMIT 0')
 
@@ -223,7 +226,7 @@ def sandbox_factory(path, lookup):
 
 def cloud_mode():
     mode=os.getenv('SIMO_FAMILY_CLOUD_MODE','sandbox')
-    if mode not in ('sandbox',LIVE_MODE):raise GuardianDenied('Unknown cloud mode.')
+    if mode not in ('sandbox',LIVE_MODE,OWNER_MODE):raise GuardianDenied('Unknown cloud mode.')
     return mode
 
 
@@ -239,6 +242,17 @@ def live_allowlist():
 
 def cloud_factory(path, lookup):
     from simo_security_billing816 import config, entitled, owner
+    if cloud_mode()==OWNER_MODE:
+        # Dedicated owner test. No customer ledger, billing mode change or fallback.
+        address=os.getenv('SIMO_OWNER_EMAIL','').strip().lower()
+        if (os.getenv('SIMO_FAMILY_CLOUD_PILOT')!='true'
+            or os.getenv('SIMO_FAMILY_OWNER_TEST911')!='true'
+            or not re.fullmatch('[a-p]{32}',os.getenv('SIMO_FAMILY_CLOUD_EXTENSION_ID',''))
+            or not re.fullmatch(r'[^@,\s]+@[^@,\s]+',address)
+            or not owner(address)):
+            raise GuardianDenied('Private owner test unavailable.')
+        return FamilyCloud(path,lookup,lambda email,user: email==address and owner(email),
+                           live=True,owner_test=True)
     if cloud_mode()=='sandbox':return sandbox_factory(path,lookup)
     if (os.getenv('SIMO_FAMILY_CLOUD_PILOT')!='true'
         or os.getenv('SIMO_FAMILY_LIVE_PILOT_APPROVED')!='true'
@@ -273,7 +287,7 @@ def register_guardian_api(app, factory, identity_resolver):
             email,identity=identity_resolver()
             result=factory().guardian_action(email,identity,'view',{})
             result['csrf']=session.setdefault('family820_csrf',secrets.token_urlsafe(32))
-            result['state']='live_pilot' if cloud_mode()==LIVE_MODE else 'sandbox_pilot'
+            result['state']='owner_test' if cloud_mode()==OWNER_MODE else 'live_pilot' if cloud_mode()==LIVE_MODE else 'sandbox_pilot'
             return reply(result,200)
         except GuardianDenied:return reply({'state':'guardian_auth_or_entitlement_required'},403)
         except AtomicBudgetDenied:return reply({'state':'rate_limited'},429)
@@ -293,3 +307,4 @@ def register_guardian_api(app, factory, identity_resolver):
         except AtomicBudgetDenied:return reply({'state':'rate_limited'},429)
         except (ValueError,TypeError):return reply({'state':'invalid_or_conflict'},400)
         except Exception:return reply({'state':'unavailable'},503)
+
