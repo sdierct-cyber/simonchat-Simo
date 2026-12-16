@@ -58,3 +58,68 @@ class GuardianDiagnostics(unittest.TestCase):
         self.assertEqual(self.guard.resolve(self.session)[0], 'a@example.org')
         self.denied('session')
 
+
+class GuardianStart(unittest.TestCase):
+    def setUp(self):
+        self.service = Mock()
+        self.guard = auth.GuardianAuth(Mock(return_value=self.service), 'client')
+        self.guard.ledger = Mock(return_value=Mock())
+        self.session = dict(user_email='a@example.org', verified_google_sub='owner')
+        self.google = Mock()
+
+    def begin(self):
+        return auth.begin_redirect(self.guard, self.session, self.google)
+
+    def check_denial(self, stage):
+        with self.assertLogs(auth.__name__, level='WARNING') as logs:
+            with self.assertRaises(auth.StartDenied) as denied:
+                self.begin()
+        self.assertEqual(denied.exception.stage, stage)
+        self.assertEqual([r.getMessage() for r in logs.records],
+                         ['Family Shield guardian denied stage=' + stage])
+        self.assertNotIn(auth.PENDING, self.session)
+        if stage != 'google_redirect':
+            self.google.authorize_redirect.assert_not_called()
+
+    def test_no_session(self):
+        self.session.clear()
+        self.check_denial('start_session')
+
+    def test_config(self):
+        self.guard.factory.side_effect = ValueError('private')
+        self.check_denial('start_config')
+
+    def test_account(self):
+        self.service.account.side_effect = ValueError('private')
+        self.check_denial('start_account')
+
+    def test_permission(self):
+        self.service.guardian_access.side_effect = ValueError('private')
+        self.check_denial('start_permission')
+
+    def test_admission(self):
+        self.service.admit.side_effect = ValueError('private')
+        self.check_denial('start_admission')
+
+    def test_clear(self):
+        self.session[auth.GRANT] = 'private'
+        self.guard.ledger.return_value.revoke.side_effect = ValueError('private')
+        self.check_denial('start_clear')
+
+    def test_state(self):
+        with unittest.mock.patch.object(auth.reauth, 'begin', side_effect=ValueError('private')):
+            self.check_denial('start_state')
+
+    def test_ledger(self):
+        self.guard.ledger.return_value.start.side_effect = ValueError('private')
+        self.check_denial('start_ledger')
+
+    def test_redirect(self):
+        self.google.authorize_redirect.side_effect = ValueError('private')
+        self.check_denial('google_redirect')
+
+    def test_success(self):
+        self.assertIs(self.begin(), self.google.authorize_redirect.return_value)
+        self.assertEqual(self.google.authorize_redirect.call_args.kwargs['state'],
+                         self.session[auth.PENDING]['state'])
+

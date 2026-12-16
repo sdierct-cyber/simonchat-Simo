@@ -22,6 +22,28 @@ REAUTH_CSRF='family823_reauth_csrf'
 CALLBACK='https://simonchat.ai/auth/google/callback'
 CLAIM_REQUEST=json.dumps({'id_token':{'auth_time':{'essential':True}}},separators=(',',':'))
 
+class StartDenied(GuardianDenied):
+    def __init__(self, stage):
+        self.stage = stage
+        super().__init__('Guardian sign-in could not start.')
+
+
+class StaleAuthentication(GuardianDenied):
+    pass
+
+
+def begin_redirect(auth, session, google):
+    try:
+        options = auth.start(session)
+        return google.authorize_redirect(CALLBACK, **options)
+    except Exception as exc:
+        stage = exc.stage if isinstance(exc, StartDenied) else 'google_redirect'
+        if stage == 'google_redirect':
+            session.pop(PENDING, None)
+        logging.getLogger(__name__).warning('Family Shield guardian denied stage=%s', stage)
+        raise StartDenied(stage) from None
+
+
 class GuardianAuth:
     def __init__(self, factory, audience, clock=time.time):
         self.factory=factory; self.audience=audience; self.clock=clock
@@ -46,12 +68,30 @@ class GuardianAuth:
             service=self.factory()
             self.ledger(service).revoke(subject)
     def start(self, session):
-        service,email,subject=self.access(session)
-        service.admit()
-        self.clear(session)
-        state=reauth.begin(session,now=self.now())
-        try:self.ledger(service).start(state,subject)
-        except Exception:session.pop(PENDING,None);raise
+        stage = 'start_session'
+        try:
+            email = session.get('user_email')
+            subject = session.get('verified_google_sub')
+            if not email or not subject:
+                raise GuardianDenied('Sign in required.')
+            stage = 'start_config'
+            service = self.factory()
+            stage = 'start_account'
+            service.account(email, subject, paid=False)
+            stage = 'start_permission'
+            service.guardian_access(email, subject)
+            stage = 'start_admission'
+            service.admit()
+            stage = 'start_clear'
+            self.clear(session)
+            stage = 'start_state'
+            state = reauth.begin(session, now=self.now())
+            stage = 'start_ledger'
+            self.ledger(service).start(state, subject)
+        except Exception:
+            if stage == 'start_ledger':
+                session.pop(PENDING, None)
+            raise StartDenied(stage) from None
         return {'state':state,'claims':CLAIM_REQUEST,'prompt':'select_account','login_hint':email}
     def accept(self, session, state, authorize_access_token):
         stage='access'
@@ -85,7 +125,7 @@ class GuardianAuth:
             # Google cannot force account reauthentication. Use its genuine last
             # authentication time, not the time of this authorization request.
             if not 0 <= self.now()-ident.authenticated_at < 300:
-                raise GuardianDenied('Recent Google authentication required.')
+                raise StaleAuthentication('Recent Google authentication required.')
             stage='grant'
             session[GRANT]=ledger.issue(state,subject,claims['auth_time'],claims['exp'])
             session[CLAIMS]=claims
@@ -125,11 +165,17 @@ def register(app,oauth,account_lookup,audience):
         supplied=request.form.get('csrf','')
         if set(request.form)!={'csrf'} or len(request.form.getlist('csrf'))!=1 or not isinstance(expected,str) or not expected or not supplied.isascii() or not hmac.compare_digest(expected,supplied):abort(403)
         try:
-            options=auth.start(session)
-            # Do not override Authlib nonce generation. It binds the ID token
-            # to the authorization request and verifies nonce on callback.
-            return oauth.google.authorize_redirect(CALLBACK,**options)
-        except Exception:return safe_response('Family Shield guardian sign-in unavailable.',403)
+            return begin_redirect(auth, session, oauth.google)
+        except StartDenied as exc:
+            if exc.stage == 'start_session':
+                return safe_response('This window has no verified Simo Google session. '
+                                     '<a href="/login/google">Sign in to Simo with Google</a> '
+                                     'in this window, then open Family Shield from Security Center.', 403)
+            return safe_response('Family Shield remains locked. Support code: ' + exc.stage +
+                                 '. No further sign-in attempts are needed for this report.', 403)
+        except Exception:
+            logging.getLogger(__name__).warning('Family Shield guardian denied stage=google_client')
+            return safe_response('Family Shield remains locked. Support code: google_client.',403)
     original=app.view_functions['auth_google_callback']
     @wraps(original)
     def callback(*args,**kwargs):
@@ -140,6 +186,11 @@ def register(app,oauth,account_lookup,audience):
         try:
             auth.accept(session,state,oauth.google.authorize_access_token)
             r=redirect('/simo-family-guardian821',code=303);r.headers['Cache-Control']='no-store';r.headers['Referrer-Policy']='no-referrer';return r
+        except StaleAuthentication:
+            return safe_response('Family Shield remains locked. Google last verified your sign-in '
+                                 'at least five minutes ago. Choosing the same account again may reuse '
+                                 'that session. A fresh Google authentication is required. '
+                                 '<a href="/simo-security">Return to Security Center</a>.', 403)
         except Exception:return safe_response('Fresh same-account guardian authentication was not verified. Family Shield remains locked. Return to the Security Center.',403)
     app.view_functions['auth_google_callback']=callback
     # Invalidation runs before regular auth entrypoints, including logout.
