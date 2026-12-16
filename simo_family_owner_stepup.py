@@ -99,7 +99,7 @@ def register_owner_stepup(app,auth):
     from flask import abort,make_response,redirect,render_template_string,request,session
     def response(body,status):
         r=make_response(body,status)
-        r.headers.update({'Cache-Control':'no-store','Referrer-Policy':'no-referrer',
+        r.headers.update({'Cache-Control':'no-store','Referrer-Policy':'same-origin',
                           'X-Content-Type-Options':'nosniff',
                           'Content-Security-Policy':"default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
         return r
