@@ -2,6 +2,7 @@
 Authlib must verify OIDC signature, nonce, state, issuer and audience. No raw
 JWT decoding, passwords, synthetic auth_time or provider tokens are retained.
 """
+import logging
 import json
 import hmac
 import secrets
@@ -53,27 +54,45 @@ class GuardianAuth:
         except Exception:session.pop(PENDING,None);raise
         return {'state':state,'claims':CLAIM_REQUEST,'prompt':'select_account','login_hint':email}
     def accept(self, session, state, authorize_access_token):
-        service,email,subject=self.access(session)
+        stage='access'
         try:
+            service,email,subject=self.access(session)
+            stage='session'
             pending=reauth.consume(session,state,now=self.now())
+            stage='ledger_consume'
             ledger=self.ledger(service)
             ledger.consume(state,subject)
             # Trusted server-side callback from Authlib, NOT a client payload.
+            stage='google_callback'
             token=authorize_access_token()
+            stage='token'
             if not token.get('id_token') or not token.get('userinfo'): raise GuardianDenied('Verified ID token required.')
+            stage='account'
             info=token['userinfo']
             if not hasattr(info,'get') or not isinstance(info.get('email'),str) or info['email'].strip().lower()!=pending['email']:
                 raise GuardianDenied('Use the same Google account.')
             claims={k:info.get(k) for k in ('iss','aud','sub','email_verified','exp','iat','auth_time')}
+            if info.get('sub') != pending['subject']:
+                raise GuardianDenied('Use the same Google account.')
+            stage='identity'
+            if claims['auth_time'] is None:
+                stage='missing_auth_time'
+            elif type(claims['auth_time']) is not int:
+                stage='invalid_auth_time'
+            elif self.now()-claims['auth_time'] >= 300:
+                stage='stale_auth_time'
             ident=identity_from_verified_claims(claims,expected_subject=pending['subject'],audience=self.audience,clock=self.clock)
             # Google cannot force account reauthentication. Use its genuine last
             # authentication time, not the time of this authorization request.
             if not 0 <= self.now()-ident.authenticated_at < 300:
                 raise GuardianDenied('Recent Google authentication required.')
+            stage='grant'
             session[GRANT]=ledger.issue(state,subject,claims['auth_time'],claims['exp'])
             session[CLAIMS]=claims
         except Exception:
             session.pop(GRANT,None);session.pop(CLAIMS,None);session.pop(PENDING,None);session.pop(CSRF,None)
+            # Only fixed labels. Never log credentials, claims or exception text.
+            logging.getLogger(__name__).warning('Family Shield guardian denied stage=%s', stage)
             # Do not invalidate a newer concurrent sign-in attempt here. The
             # consumed inflight request cannot be replayed and expires in 5 min.
             raise
@@ -145,3 +164,4 @@ def register(app,oauth,account_lookup,audience):
     from simo_family_guardian_page821 import register_page
     register_page(app,enabled,factory,auth)
     return auth
+
