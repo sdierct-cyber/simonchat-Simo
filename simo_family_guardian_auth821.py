@@ -28,6 +28,10 @@ class StartDenied(GuardianDenied):
         super().__init__('Guardian sign-in could not start.')
 
 
+class SupersededResponse(GuardianDenied):
+    pass
+
+
 class StaleAuthentication(GuardianDenied):
     pass
 
@@ -63,7 +67,7 @@ class GuardianAuth:
         # Fail closed on ledger error: the caller must not grant new authority.
         subject=session.get('verified_google_sub')
         had=any(k in session for k in (PENDING,GRANT,CLAIMS,CSRF))
-        for k in (PENDING,GRANT,CLAIMS,CSRF): session.pop(k,None)
+        for k in (PENDING,GRANT,CLAIMS,CSRF,'family_owner_stepup_csrf'): session.pop(k,None)
         if had and subject:
             service=self.factory()
             self.ledger(service).revoke(subject)
@@ -94,6 +98,14 @@ class GuardianAuth:
             raise StartDenied(stage) from None
         return {'state':state,'claims':CLAIM_REQUEST,'prompt':'select_account','login_hint':email}
     def accept(self, session, state, authorize_access_token):
+        # Reject unrelated responses before consuming the current one-time state.
+        record = session.get(PENDING)
+        if isinstance(record, dict) and isinstance(record.get('state'), str):
+            if (not isinstance(state, str) or not state.isascii()
+                    or not record['state'].isascii()
+                    or not hmac.compare_digest(record['state'], state)):
+                logging.getLogger(__name__).warning('Family Shield guardian denied stage=session')
+                raise SupersededResponse('Unrelated guardian response.')
         stage='access'
         try:
             service,email,subject=self.access(session)
@@ -121,6 +133,9 @@ class GuardianAuth:
                 stage='invalid_auth_time'
             elif self.now()-claims['auth_time'] >= 300:
                 stage='stale_auth_time'
+                # Reject at the stricter boundary before the general identity
+                # validator can report its separate 24-hour expiry as generic.
+                raise StaleAuthentication('Recent Google authentication required.')
             ident=identity_from_verified_claims(claims,expected_subject=pending['subject'],audience=self.audience,clock=self.clock)
             # Google cannot force account reauthentication. Use its genuine last
             # authentication time, not the time of this authorization request.
@@ -138,6 +153,9 @@ class GuardianAuth:
             raise
     def resolve(self, session):
         service,email,subject=self.account(session)
+        if session.get(CLAIMS) == {'method':'owner_shell'}:
+            from simo_family_owner_stepup import resolve_owner
+            return email,resolve_owner(self,session,service,email,subject)
         self.ledger(service).require(session.get(GRANT),subject)
         ident=identity_from_verified_claims(session.get(CLAIMS),expected_subject=subject,audience=self.audience,clock=self.clock)
         if self.now()-ident.authenticated_at>=300:raise GuardianDenied('Guardian authorization expired.')
@@ -186,6 +204,9 @@ def register(app,oauth,account_lookup,audience):
         try:
             auth.accept(session,state,oauth.google.authorize_access_token)
             r=redirect('/simo-family-guardian821',code=303);r.headers['Cache-Control']='no-store';r.headers['Referrer-Policy']='no-referrer';return r
+        except SupersededResponse:
+            return safe_response('This response does not match the current guardian request. '
+                                 'Continue in the window where you started the latest request.', 403)
         except StaleAuthentication:
             return safe_response('Family Shield remains locked. Google last verified your sign-in '
                                  'at least five minutes ago. Choosing the same account again may reuse '
@@ -214,5 +235,8 @@ def register(app,oauth,account_lookup,audience):
     register_device_api(app,factory,os.getenv('SIMO_FAMILY_CLOUD_EXTENSION_ID',''))
     from simo_family_guardian_page821 import register_page
     register_page(app,enabled,factory,auth)
+    from simo_family_owner_stepup import register_owner_stepup
+    register_owner_stepup(app,auth)
     return auth
+
 
