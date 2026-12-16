@@ -34,12 +34,18 @@ def register_page(app,enabled,factory,auth):
     from flask import request,session,abort,make_response,render_template_string,redirect
     from simo_family_cloud820 import cloud_mode, LIVE_MODE, OWNER_MODE
     def page(status=200,**kwargs):
-        mode=cloud_mode()
+        try:
+            mode=cloud_mode()
+        except GuardianDenied:
+            abort(403)
         kwargs.update(live_pilot=mode==LIVE_MODE, owner_test=mode==OWNER_MODE)
         if kwargs.get("locked"):
             kwargs["reauth_csrf"]=session.setdefault("family823_reauth_csrf",secrets.token_urlsafe(32))
         r=make_response(render_template_string(PAGE,**kwargs),status)
-        r.headers.update({'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
+        # Preserve Origin on same-site POSTs without sending a referrer to Google.
+        # Only the locked sign-in form needs the Google redirect destination.
+        targets = "'self' https://accounts.google.com" if kwargs.get("locked") else "'self'"
+        r.headers.update({'Cache-Control':'no-store','Referrer-Policy':'same-origin','X-Content-Type-Options':'nosniff','Content-Security-Policy':f"default-src 'none'; style-src 'self'; form-action {targets}; frame-ancestors 'none'; base-uri 'none'"})
         return r
     @app.route('/simo-family-guardian821',methods=['GET','POST'])
     def guardian_page821():
@@ -62,4 +68,5 @@ def register_page(app,enabled,factory,auth):
         except ValueError:return page(400,locked=True,message='Invalid request or changed policy. Return and reload.')
         except Exception:return page(503,locked=True,message='Guardian service unavailable.')
     return guardian_page821
+
 
