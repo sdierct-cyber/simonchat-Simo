@@ -1,4 +1,4 @@
-"""Read-only billing checks on authenticated meter receipts while sales of VPN traffic are on hold.
+"""Read-only billing checks on authenticated meter receipts during VPN hold or paid operation.
 
 The local watch file only coordinates workers. No authorization path reads it.
 Never create a provider anchor, monthly limits, customer record or quota here.
@@ -134,7 +134,6 @@ def _suite893(root, now, provider_stamp, *, clock=time.time, invoice=None):
     from .suite_margin import report893, reviewed_costs, KEY
     try:
         check(0<=now-number(provider_stamp)<=86400)
-        check(os.getenv('SIMO_VPN_PAID880')!='true')
         terms=policy(os.environ['SIMO_VPN_POLICY880'])
         check(terms['fixed_cents']>=4000)
         # Fail before Stripe I/O for an unreviewed month or missing credential.
@@ -230,8 +229,7 @@ def _worker(root):
 
 def schedule(root):
     """Never wait for provider I/O or allow one slow request to queue tasks."""
-    if (os.getenv('SIMO_VPN_PAID880') == 'true'
-            or os.getenv('SIMO_VPN_CONNECT879') != 'true'
+    if (os.getenv('SIMO_VPN_CONNECT879') != 'true'
             or not os.getenv('SIMO_DO_BALANCE_TOKEN881')
             or os.getenv('SIMO_VPN_BILLING_WATCH', 'true') != 'true'):
         return
