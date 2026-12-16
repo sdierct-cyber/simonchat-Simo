@@ -7372,7 +7372,7 @@ def login_google():
         return jsonify({"ok": False, "error": "Google OAuth is not configured."}), 500
 
     redirect_uri = url_for("auth_google_callback", _external=True)
-    return oauth.google.authorize_redirect(redirect_uri)
+    return oauth.google.authorize_redirect(redirect_uri, prompt="select_account")
 
 
 @app.route("/auth/google/callback")
