@@ -8,7 +8,7 @@ FEATURES = MappingProxyType({
  'manual': ('Manual scam and link checks', 'Available', 'Browser-local warning signs and QR decoding; not proof of safety or automatic blocking.'),
  'browser': ('Automatic browser warnings', 'Unavailable or not configured', 'Pairing availability is not evidence that a browser is connected. Check the device panel for actual warnings and blocks.'),
  'family': ('Family Shield', 'Public protection not activated', 'Guardian and policy development exists; child-device enforcement has not been verified for customers.'),
- 'identity': ('Identity protection', 'Public monitoring not activated', 'Breach-checking development exists. No live customer monitoring or comprehensive dark web coverage is established.'),
+ 'identity': ('Identity protection', 'Public monitoring not activated', 'The Security Center links to the free external Have I Been Pwned password exposure checker. SIMO does not collect passwords or receive check results. Never share passwords in chat. No live customer monitoring or comprehensive dark web coverage is established.'),
  'vpn': ('VPN', 'Public VPN not activated', 'WireGuard enrollment development exists. No verified customer tunnel or leak protection is established.'),
  'antivirus': ('Antivirus', 'Public antivirus not activated', 'Windows Defender integration is a development candidate, not an independent antivirus engine. No verified customer scanning or quarantine service.'),
 })
@@ -81,6 +81,7 @@ def model_guidance():
     return ('\n\nFor factual questions about Simo Security (not fictional or creative tasks): never infer active protection from payment, account status, configuration, or a development feature. '
       'Public Family Shield, identity monitoring, VPN, and antivirus activation are not established. Windows Defender integration is not an independent antivirus. '
       'Manual browser-local warning checks are advisory, not proof of safety. Optional paired browser warnings and confirmed repeat-navigation rules require actual device evidence. '
+      'The Security Center provides a free external Have I Been Pwned password exposure checker at https://haveibeenpwned.com/Passwords. This is a manual check, not automatic monitoring. SIMO does not collect passwords or receive results from this checker; never ask users to share passwords in chat. A missing match is not proof of safety. '
       'The authenticated Security Center may show private pilot breach-check results; do not infer those results or send private status to the general model. '
       'Pilot ceilings are one paired browser credential, eight sandbox family device records, one VPN device per account and a 20-device gateway ceiling; these are not public plan allowances. '
       'No live threat counts, scan results, device counts, dark web coverage or subscription benefits may be invented. For account-specific status direct the user to /simo-security if signed in; '
