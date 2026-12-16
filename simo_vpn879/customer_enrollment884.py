@@ -184,6 +184,6 @@ def register(app,allowed,current_email,get_user):
         from .suite_margin import owner_preview
         preview=owner_preview(email,subject,get_user)
         r=make_response(render_template('simo_vpn884.html',preview=preview,vpn=view(email,subject,get_user),csrf=token,error=error),409 if error else 200)
-        r.headers.update({'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
+        r.headers.update({'Cache-Control':'no-store','Referrer-Policy':'same-origin','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
         return r
     return enabled
