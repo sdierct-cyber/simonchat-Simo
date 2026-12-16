@@ -16,3 +16,23 @@ pre:empty{display:none}
 pre[data-state=high].attention-once{animation:simo-alert-outline 1.6s ease-out 1}
 @keyframes simo-alert-outline{0%,100%{box-shadow:0 0 0 0 transparent}40%{box-shadow:0 0 0 5px #ff626e66}}
 @media(prefers-reduced-motion:reduce){pre[data-state=high].attention-once{animation:none}}
+
+/* SIMO feature shortcuts: colors identify features, not verified protection. */
+.simo-feature-nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin:8px 0 18px;scroll-margin-top:12px}
+.simo-feature-nav a{text-decoration:none;color:#eef6ff;border:1px solid #42617c;border-radius:13px;background:#132b42}
+.simo-feature-nav a:hover{background:#214865;border-color:#a5d9ff}
+.simo-feature-nav a:focus-visible,.simo-family-return:focus-visible{outline:3px solid #a5d9ff;outline-offset:3px}
+.simo-feature-tile{display:flex;align-items:center;gap:12px;padding:14px;min-height:78px;min-width:0}
+.simo-feature-tile svg{width:29px;height:29px;flex:none;color:#8bddff}
+.simo-feature-tile.simo-feature-family svg{color:#c3a6ff}
+.simo-feature-tile.simo-feature-identity svg{color:#f6c67b}
+.simo-feature-tile.simo-feature-scam svg,.simo-feature-tile.simo-feature-antivirus svg{color:#63d9bd}
+.simo-feature-tile span{min-width:0;overflow-wrap:anywhere}
+.simo-feature-tile strong,.simo-feature-tile small{display:block;line-height:1.35}
+.simo-feature-tile strong{font-size:16px}.simo-feature-tile small{font-size:12px;color:#cad8e8;margin-top:4px}
+.simo-feature-account{grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;padding:12px 16px;min-height:48px;font-weight:700}
+[id^="feature-"]{scroll-margin-top:16px}
+.simo-family-return{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:10px 16px;background:#8bddff;color:#072037;font-weight:750;border-radius:9px;text-decoration:none;margin:4px 0 12px}
+.simo-family-return:hover{background:#e1f3ff;text-decoration:underline}
+@media(max-width:760px){.simo-feature-nav{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:420px){.simo-feature-nav{grid-template-columns:1fr}}

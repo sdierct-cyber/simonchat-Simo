@@ -173,6 +173,8 @@ def register(app,oauth,account_lookup,audience):
     def factory():return cloud_factory(os.getenv('SIMO_FAMILY_CLOUD_DB',''),account_lookup)
     auth=GuardianAuth(factory,audience)
     def safe_response(text,status):
+        if 'href="/simo-security"' not in text:
+            text += '<p><a href="/simo-security">Return to Security Center</a></p>'
         r=make_response(text,status);r.headers.update({'Cache-Control':'no-store','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'"});return r
     @app.post('/simo-family/reauth821')
     def guardian_reauth821():
@@ -201,6 +203,11 @@ def register(app,oauth,account_lookup,audience):
         if not reauth.is_family_state(state):return original(*args,**kwargs)
         if not enabled():abort(404)
         if request.host!='simonchat.ai':abort(403)
+        if PENDING not in session:
+            r=redirect('/simo-security',code=303)
+            r.headers['Cache-Control']='no-store'
+            r.headers['Referrer-Policy']='no-referrer'
+            return r
         try:
             auth.accept(session,state,oauth.google.authorize_access_token)
             r=redirect('/simo-family-guardian821',code=303);r.headers['Cache-Control']='no-store';r.headers['Referrer-Policy']='no-referrer';return r
