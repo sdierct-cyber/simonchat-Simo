@@ -3,6 +3,7 @@
 <p>Your account is excluded from paid revenue. This preview creates no subscription, device registration or VPN traffic.</p>
 <h3>Service checks</h3>
 <dl>
+<dt>Last VPN authorization check</dt><dd>{{ preview.signals.quota }}</dd>
 <dt>Gateway meter</dt><dd>{{ preview.signals.meter }}</dd>
 <dt>Hosting costs</dt><dd>{{ preview.signals.billing }}</dd>
 <dt>Monthly bandwidth limits</dt><dd>{{ preview.signals.limits }}</dd>
@@ -16,7 +17,7 @@
 <p>Examples use the $9.99 monthly plan, a $0.59 estimated fee, a $1 reserve and ${{ preview.fixed }} in monthly fixed costs. The table shows what remains after protecting 70% of the subscription price, before other expenses. Negative values indicate a shortfall.</p>
 <table><thead><tr><th scope="col">Customers</th><th scope="col">Gross sales (USD)</th><th scope="col">Room or shortfall (USD)</th></tr></thead>
 <tbody>{% for count, sales, room in preview.scenarios %}<tr><th scope="row">{{ count }}</th><td>{{ sales }}</td><td>{{ room }}</td></tr>{% endfor %}</tbody></table>
-<p>These examples show the suite budget only. Actual VPN capacity depends on verified payments, expenses and bandwidth.</p>
+<p>These counts cover all paying Security subscribers. The pilot supports at most 20 VPN devices. Additional subscribers do not create more device slots. Actual VPN capacity depends on verified payments, expenses and bandwidth.</p>
 {% else %}<p>Budget preview unavailable. Check the financial policy.</p>{% endif %}
 <h3>Customer setup preview</h3>
 <ol><li>Confirm a paid subscription.</li><li>Register the device with its WireGuard public key and give consent. Keep the private key on the device.</li><li>Wait for bandwidth authorization before connecting. Verify the connection separately.</li></ol>

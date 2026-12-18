@@ -62,7 +62,7 @@ def _cancel_unpublished(path, stamp, reserved):
 
 
 def propose(path, policy, *, now, stamp, accounts, devices, included, used,
-            account_cap, block, meter, complete, subnet="10.77.84.0/24", included_start=False, all_transfer_billed=False, startup_included=False, suite_room=None, on_reserved=None):
+            account_cap, block, meter, complete, subnet="10.77.84.0/24", included_start=False, all_transfer_billed=False, startup_included=False, suite_room=None, suite_totals=None, on_reserved=None):
     """Trusted complete inputs only. Standalone shadow DB, one gateway per pool.
     included/used are provider bytes. account_cap/block are inner bytes.
     Reserve the whole current month's inner usage PLUS provider usage to
@@ -116,7 +116,32 @@ def propose(path, policy, *, now, stamp, accounts, devices, included, used,
             if previous[1]==period: check(included>=previous[3] and used>=previous[4])
         old=db.execute('SELECT stamp,paid,net,budget FROM growth ORDER BY stamp DESC LIMIT 1').fetchone()
         check((not old and not previous) or (old and previous and old[0]==previous[0]))
-        if old:
+        if suite_totals is not None:
+            # Only the trusted reconciliation supplies these aggregate values.
+            # No suite-only account enters the device or grant maps.
+            check(type(suite_room) is int and bool(accounts))
+            count=number(suite_totals['paid'],100)
+            receipts=number(suite_totals['available_receipts_cents'])
+            check(count>=paid and receipts>=net and suite_totals['room_cents']==suite_room)
+            db.execute('CREATE TABLE IF NOT EXISTS suite_growth (stamp INTEGER PRIMARY KEY, paid INTEGER NOT NULL, net INTEGER NOT NULL)')
+            prior=db.execute('SELECT stamp,paid,net FROM suite_growth ORDER BY stamp DESC LIMIT 1').fetchone()
+            if old:
+                # First sample on an existing ledger only establishes a baseline.
+                budget_limit=old[3]
+                if prior and prior[0]==old[0] and paid>=old[1] and net>=old[2]:
+                    _,prev_count,prev_net=prior
+                    if count>prev_count and receipts>prev_net:
+                        increase=min(receipts-prev_net,(count-prev_count)*999)
+                        delta=((prev_net+increase)*policy.share_bps//10000
+                               -prev_net*policy.share_bps//10000)
+                        budget_limit+=delta
+                        peak=db.execute('SELECT MAX(paid) FROM suite_growth').fetchone()[0]
+                        if count<=peak:
+                            past=db.execute('SELECT MAX(g.budget) FROM growth g JOIN suite_growth s USING(stamp) WHERE s.paid<=?',(count,)).fetchone()[0]
+                            budget_limit=min(budget_limit,max(old[3],past or 0))
+                budget=min(budget,budget_limit)
+            db.execute('INSERT INTO suite_growth VALUES(?,?,?)',(stamp,count,receipts))
+        elif old:
             _,prior_paid,prior_net,prior_budget=old
             if paid<=prior_paid or net<=prior_net:
                 budget=min(budget,prior_budget)
@@ -236,7 +261,7 @@ def from_source(path,policy,source,clock,*,on_reserved=None):
             return verified_subs[sub]
         settled=lru_cache(maxsize=100)(s['settled']) if callable(s['settled']) else s['settled']
         accounts=paid_accounts(rows,s['lookup'],retrieve,settled,now)
-        suite_room=None
+        suite_room=suite_totals=None
         if os.getenv('SIMO_VPN_PAID880')=='true' or 'SIMO_SUITE_COSTS' in os.environ:
             from .suite_margin import reconcile
             def suite_subscription(sub):
@@ -244,7 +269,8 @@ def from_source(path,policy,source,clock,*,on_reserved=None):
                 if sub in verified_subs:
                     return verified_subs[sub]
                 return s['suite_retrieve'](sub)
-            suite_room=reconcile(policy,now,accounts,suite_subscription,settled,s['lookup'])['room_cents']
+            suite_totals=reconcile(policy,now,accounts,suite_subscription,settled,s['lookup'])
+            suite_room=suite_totals['room_cents']
         end=int(clock())
         check(0<=end-s['cost_stamp']<=60)
         all_billed=s.get('all_transfer_billed888',False)
@@ -257,7 +283,7 @@ def from_source(path,policy,source,clock,*,on_reserved=None):
         if startup:
             check(os.environ.get('SIMO_VPN_STARTUP_INCLUDED889')=='true' and not all_billed)
         return propose(path,policy,now=end,accounts=accounts,included_start=True,
-                       all_transfer_billed=all_billed,startup_included=startup,suite_room=suite_room,on_reserved=on_reserved,**{
+                       all_transfer_billed=all_billed,startup_included=startup,suite_room=suite_room,suite_totals=suite_totals,on_reserved=on_reserved,**{
             k:s[k] for k in ('stamp','devices','included','used','account_cap','block','meter','complete')}, subnet=s['subnet'])
     except Exception:
         return dict(traffic_enforced=False,bytes={},candidate=None,decision='hold')
