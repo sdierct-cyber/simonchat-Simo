@@ -151,6 +151,12 @@ def quota_summary(root, now):
     from .gateway_publish877 import STATUS, read, unique_object
     try:
         status=json.loads(read(root/STATUS,4096),object_pairs_hook=unique_object)
+        if status['state']=='disabled':
+            check(0<=now-number(status['checked_at'])<=120)
+            return {
+                'financial_evidence_hold':'Authorization paused. Local meter, financial limits or enrollment records could not be validated.',
+                'no_enrolled_accounts':'No VPN devices enrolled. No bandwidth issued.',
+            }.get(status.get('hold_reason'),'VPN publishing is disabled.')
         check(0<=now-number(status['attempted_at'])<=120)
         if status['state']=='quota_hold':
             return {
