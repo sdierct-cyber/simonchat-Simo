@@ -146,12 +146,33 @@ def report_summary893(report, now):
             (m['paid'],dollars(m['available_receipts_cents']),dollars(m['expenses_cents']),dollars(m['room_cents'])))
 
 
+def quota_summary(root, now):
+    """Private last-cycle result. Never infer a connection or change a grant."""
+    from .gateway_publish877 import STATUS, read, unique_object
+    try:
+        status=json.loads(read(root/STATUS,4096),object_pairs_hook=unique_object)
+        check(0<=now-number(status['attempted_at'])<=120)
+        if status['state']=='quota_hold':
+            return {
+                'empty_roster':'No devices enrolled. No bandwidth issued.',
+                'no_approved_peers':'No enrolled device passed subscription checks. No bandwidth issued.',
+                'budget_configuration':'Check the $40 fixed budget and minimum $1 invoice reserve. No bandwidth issued.',
+            }.get(status.get('hold_reason'),'Quota withheld. Financial or gateway requirements remain unverified.')
+        if status['state']=='published' and now<number(status['expires_at']):
+            return 'Quota published. A device connection is still unverified.'
+        if status['state']=='running':
+            return 'Authorization check in progress.'
+        return 'No current authorization confirmed. Check publisher and billing status.'
+    except Exception:
+        return 'No recent publisher result.'
+
+
 def readiness():
     """Only read sanitized local signals. No billing request, local state write or grant."""
     from .gateway_publish877 import read, unique_object
     from .simo_meter_common878 import meter_payload
     from .vpn_worker import private_path
-    result={'meter':'Unverified','billing':'Unverified','costs':'Missing or out of date',
+    result={'quota':'No recent publisher result.','meter':'Unverified','billing':'Unverified','costs':'Missing or out of date',
             'limits':'Configured, pending verification' if os.getenv('SIMO_VPN_MONTH882') else 'Missing',
             'report893':'Pending or unavailable; no financial authorization',
             'invoice901':'No current itemized preview',
@@ -175,6 +196,7 @@ def readiness():
     try:
         root=private_path(os.environ['SIMO_VPN_STATE879'],True)
         check(root.resolve()==root)
+        result['quota']=quota_summary(root,now)
         meter_payload(json.loads(read(root/'meter878.json',8192),object_pairs_hook=unique_object),now)
         result['meter']='Current'
         watch=json.loads(read(root/'billing-watch.json',2048),object_pairs_hook=unique_object)
@@ -227,7 +249,7 @@ def owner_preview(email,subject,lookup):
         price=billing.AMOUNTS['monthly'][0]
         # Explicit illustration, independent of the enrolled device count.
         result=[]
-        for n in (0, 1, 20, 30, 100):
+        for n in (0, 1, 20, 29, 30, 100):
             m=model(n*price,n*(price-159),fixed,0)
             result.append((n,format(m['gross_cents']/100,'.2f'),format(m['room_cents']/100,'.2f')))
         return dict(fixed=format(fixed/100,'.2f'),scenarios=result,signals=readiness())

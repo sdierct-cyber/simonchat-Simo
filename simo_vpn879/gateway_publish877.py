@@ -83,10 +83,12 @@ def publisher(c,*,retrieve=None,account_lookup=None,wall=time.time,mono=time.mon
         if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or st.st_uid!=os.geteuid() or st.st_mode&0o077:raise ValueError('Invalid publisher lock')
         try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:return {'state':'busy'}
-        def stop(result,attempt=None):
+        def stop(result,attempt=None,*,reason=None):
             lease.unlink(missing_ok=True)
             if quota_publish is not None:(state/'gateway-quota.json').unlink(missing_ok=True)
             value={'state':result,'attempted_at':attempt,'traffic_protection_verified':False}
+            if reason is not None:
+                value['hold_reason']=reason
             save(status,value);return value
         if c.get('enabled') is not True or c.get('publisher837') is not True:return stop('disabled')
         start=int(wall()); started=mono()
@@ -102,6 +104,14 @@ def publisher(c,*,retrieve=None,account_lookup=None,wall=time.time,mono=time.mon
             mode,*_=billing.config(allow_closed_live=True) if quota_publish is not None else billing.config()
             if mode!='live':return stop('billing_unavailable',start)
             raw,rows=roster(c,binding)
+            if quota_publish is not None:
+                if not rows:
+                    return stop('quota_hold',start,reason='empty_roster')
+                if os.getenv('SIMO_VPN_PAID880')=='true':
+                    fixed=c.get('fixed_cents')
+                    reserve=c.get('invoice_reserve_cents')
+                    if type(fixed) is not int or fixed!=4000 or type(reserve) is not int or reserve<100:
+                        return stop('quota_hold',start,reason='budget_configuration')
             signer=Ed25519PrivateKey.from_private_bytes(read(c['signing_key'],32))
             read_credential(c['delivery_credential'])
             get=account_lookup or lookup(c['users_db'])
@@ -125,8 +135,10 @@ def publisher(c,*,retrieve=None,account_lookup=None,wall=time.time,mono=time.mon
             if end<start or not 0<=mono()-started<MAX_RUNTIME or read(c['roster'],MAX_ROSTER)!=raw:raise ValueError('Review stale or roster changed')
             peers,expires=verify(signer.public_key(),lease_raw,**binding,now=end)
             if quota_publish is not None:
+                if not peers:
+                    return stop('quota_hold',start,reason='no_approved_peers')
                 quota=quota_publish(state, binding, rows, signer, lease_raw, get, limited, wall)
-                if quota.get('state')!='published':return stop('quota_hold',start)
+                if quota.get('state')!='published':return stop('quota_hold',start,reason='quota_unavailable')
                 if read(c['roster'],MAX_ROSTER)!=raw:return stop('roster_changed',start)
             atomic(lease,lease_raw)
             result={'state':'published','attempted_at':start,'published_at':end,'expires_at':expires,'approved_peers':len(peers),'stripe_reads':calls,'roster_digest':hashlib.sha256(raw).hexdigest(),'lease_digest':hashlib.sha256(lease_raw).hexdigest(),'traffic_protection_verified':False}
