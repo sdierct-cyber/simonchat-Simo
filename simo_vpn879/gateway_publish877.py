@@ -87,6 +87,12 @@ def publisher(c,*,retrieve=None,account_lookup=None,wall=time.time,mono=time.mon
             lease.unlink(missing_ok=True)
             if quota_publish is not None:(state/'gateway-quota.json').unlink(missing_ok=True)
             value={'state':result,'attempted_at':attempt,'traffic_protection_verified':False}
+            if result=='disabled':
+                # Keep attempted_at unset so a new enrollment can run immediately.
+                value['checked_at']=int(wall())
+                hold=c.get('scheduler_hold')
+                if hold in ('financial_evidence_hold','no_enrolled_accounts'):
+                    value['hold_reason']=hold
             if reason is not None:
                 value['hold_reason']=reason
             save(status,value);return value

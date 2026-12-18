@@ -129,10 +129,10 @@ def cycle(path, *, clock=time.time, cfg=None, evidence=None, run=None):
     try:
         _, count = evidence(c, int(clock()))
     except Exception:
-        run(dict(c, publisher837=False, quota877=False))
+        run(dict(c, publisher837=False, quota877=False, scheduler_hold='financial_evidence_hold'))
         return 'financial_evidence_hold'
     if not count:
-        run(dict(c, publisher837=False, quota877=False))
+        run(dict(c, publisher837=False, quota877=False, scheduler_hold='no_enrolled_accounts'))
         return 'no_enrolled_accounts'
     # Existing publisher performs authoritative live Stripe, net receipts,
     # reconciled costs, signed short leases and gateway quota reservation checks.
