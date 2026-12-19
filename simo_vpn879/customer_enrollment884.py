@@ -140,10 +140,23 @@ def view(email,subject,lookup):
         result['state']='not_enrolled'
         if len(own)!=1:return result
         row=own[0];result.update(state='enrolled_pending',public_key=row['public_key'],expires=row['enrollment']['expires'])
-        if not result['eligible'] or os.environ.get('SIMO_VPN_PAID880')!='true' or row['enrollment']['expires']<=now:return result
+        if row['enrollment']['expires']<=now:
+            result['hold_reason']='consent_expired'
+            return result
+        if not result['eligible']:
+            result['hold_reason']='subscription_unverified'
+            return result
+        if (os.environ.get('SIMO_VPN_PAID880')!='true'
+                or any(c.get(flag) is not True for flag in ('enabled','quota877','publisher837'))):
+            result['hold_reason']='authorization_paused'
+            return result
         _,lease,signer,expiry,groups=current_grant(c,state,binding,raw,time.time)
         peers,_=verify(signer,lease,now=int(time.time()),**binding)
         if (row['public_key'],row['address']+'/32') not in peers or not any(uid==user['id'] and row['address'] in addresses for uid,_,addresses in groups):return result
+        # Match gateway-side configuration gates; a valid cached grant alone
+        # must not advertise readiness after the owner pauses authorization.
+        if not enabled() or os.environ.get('SIMO_VPN_PAID880')!='true':return result
+        if config()!=(c,state,binding,endpoint):return result
         if read(c['roster'],MAX_ROSTER)!=raw or not now<=int(time.time())<expiry-5:return result
         result['authorization_until']=time.strftime('%Y-%m-%d %H:%M:%S UTC',time.gmtime(expiry))
         result.update(state='signed_quota_available',fragment=f"Address = {row['address']}/32\n\n[Peer]\nPublicKey = {binding['server_key']}\nEndpoint = {endpoint}\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25")
