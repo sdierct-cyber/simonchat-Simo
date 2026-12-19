@@ -125,21 +125,42 @@ def propose(path, policy, *, now, stamp, accounts, devices, included, used,
             check(count>=paid and receipts>=net and suite_totals['room_cents']==suite_room)
             db.execute('CREATE TABLE IF NOT EXISTS suite_growth (stamp INTEGER PRIMARY KEY, paid INTEGER NOT NULL, net INTEGER NOT NULL)')
             prior=db.execute('SELECT stamp,paid,net FROM suite_growth ORDER BY stamp DESC LIMIT 1').fetchone()
+            # Keep the verified suite ceiling separate from the usable device budget.
+            # A ceiling is neither a reservation nor permission to forward traffic.
+            db.execute('CREATE TABLE IF NOT EXISTS suite_ceiling (id INTEGER PRIMARY KEY CHECK(id=1), stamp INTEGER NOT NULL, cents INTEGER NOT NULL)')
+            saved=db.execute('SELECT stamp,cents FROM suite_ceiling WHERE id=1').fetchone()
+            ceiling=min(max(0,suite_room),policy.ceiling_cents,receipts*policy.share_bps//10000)
             if old:
-                # First sample on an existing ledger only establishes a baseline.
-                budget_limit=old[3]
+                # No retroactive credit on upgrade or after a missing sample.
+                limit=number(old[3],5000)
+                usable=limit
                 if prior and prior[0]==old[0] and paid>=old[1] and net>=old[2]:
                     _,prev_count,prev_net=prior
-                    if count>prev_count and receipts>prev_net:
+                    stable=count==prev_count and receipts==prev_net
+                    growing=count>prev_count and receipts>prev_net
+                    peak=db.execute('SELECT MAX(paid) FROM suite_growth').fetchone()[0]
+                    # Discard unused headroom across billing resets, churn or a new month.
+                    if (saved and saved[0]==old[0] and previous[1]==period and
+                            ((stable and count==peak) or (growing and count>peak))):
+                        limit=max(limit,number(saved[1],5000))
+                    if growing:
                         increase=min(receipts-prev_net,(count-prev_count)*999)
                         delta=((prev_net+increase)*policy.share_bps//10000
                                -prev_net*policy.share_bps//10000)
-                        budget_limit+=delta
-                        peak=db.execute('SELECT MAX(paid) FROM suite_growth').fetchone()[0]
+                        limit+=delta
+                        usable+=delta
                         if count<=peak:
                             past=db.execute('SELECT MAX(g.budget) FROM growth g JOIN suite_growth s USING(stamp) WHERE s.paid<=?',(count,)).fetchone()[0]
-                            budget_limit=min(budget_limit,max(old[3],past or 0))
-                budget=min(budget,budget_limit)
+                            limit=min(limit,max(old[3],past or 0))
+                    # Late enrollment can use already verified room only when both
+                    # the enrolled count and its settled receipts actually rise.
+                    if paid>old[1] and net>old[2] and (stable or growing):
+                        usable=limit
+                ceiling=min(ceiling,limit)
+                budget=min(budget,ceiling,usable)
+                if paid<old[1] or net<old[2]:
+                    ceiling=budget
+            db.execute('INSERT OR REPLACE INTO suite_ceiling VALUES(1,?,?)',(stamp,ceiling))
             db.execute('INSERT INTO suite_growth VALUES(?,?,?)',(stamp,count,receipts))
         elif old:
             _,prior_paid,prior_net,prior_budget=old
