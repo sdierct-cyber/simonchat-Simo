@@ -123,11 +123,9 @@ def change(email,subject,lookup,action,key=None):
 
 
 def view(email,subject,lookup):
-    from .gateway_publish877 import roster,read,STATUS
-    from .simo_quota_delivery876 import unpack,MAX_BUNDLE
+    from .gateway_publish877 import roster,read,MAX_ROSTER
+    from .simo_runtime878 import current_grant
     from .gateway_lease834 import verify
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    import hashlib
     result=dict(state='unavailable',eligible=False)
     try:
         if not enabled():return result
@@ -143,14 +141,11 @@ def view(email,subject,lookup):
         if len(own)!=1:return result
         row=own[0];result.update(state='enrolled_pending',public_key=row['public_key'],expires=row['enrollment']['expires'])
         if not result['eligible'] or os.environ.get('SIMO_VPN_PAID880')!='true' or row['enrollment']['expires']<=now:return result
-        status=json.loads(read(state/STATUS,4096))
-        if status.get('state') not in ('published','running') or status.get('roster_digest')!=hashlib.sha256(raw).hexdigest():return result
-        signer=Ed25519PrivateKey.from_private_bytes(read(c['signing_key'],32)).public_key()
-        lease,_,_,_,groups=unpack(read(state/'gateway-quota.json',MAX_BUNDLE),signer,binding,now)
-        if hashlib.sha256(lease).hexdigest()!=status.get('lease_digest'):return result
-        peers,_=verify(signer,lease,now=now,**binding)
+        _,lease,signer,expiry,groups=current_grant(c,state,binding,raw,time.time)
+        peers,_=verify(signer,lease,now=int(time.time()),**binding)
         if (row['public_key'],row['address']+'/32') not in peers or not any(uid==user['id'] and row['address'] in addresses for uid,_,addresses in groups):return result
-        if read(c['roster'],131072)!=raw:return result
+        if read(c['roster'],MAX_ROSTER)!=raw or not now<=int(time.time())<expiry-5:return result
+        result['authorization_until']=time.strftime('%Y-%m-%d %H:%M:%S UTC',time.gmtime(expiry))
         result.update(state='signed_quota_available',fragment=f"Address = {row['address']}/32\n\n[Peer]\nPublicKey = {binding['server_key']}\nEndpoint = {endpoint}\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25")
         return result
     except Exception:return result
@@ -187,3 +182,4 @@ def register(app,allowed,current_email,get_user):
         r.headers.update({'Cache-Control':'no-store','Referrer-Policy':'same-origin','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
         return r
     return enabled
+
