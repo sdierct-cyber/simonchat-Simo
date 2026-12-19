@@ -46,6 +46,32 @@ def run(c, *, clock=time.time, subscription_reader=None, settlement_reader=None,
     return issuer.publisher(c,retrieve=subscription_reader,account_lookup=account_lookup,wall=clock,quota_publish=publish)
 
 
+def current_grant(c,state,binding,raw,clock):
+    """Validate both signed documents and recheck mutable inputs before handoff."""
+    status_path=state/issuer.STATUS
+    status=json.loads(issuer.read(status_path,4096),object_pairs_hook=issuer.unique_object)
+    check(status.get('state') in ('published','running'))
+    check(status.get('roster_digest')==hashlib.sha256(raw).hexdigest())
+    bundle=state/'gateway-quota.json'
+    key=issuer.read(c['signing_key'],32)
+    public=Ed25519PrivateKey.from_private_bytes(key).public_key()
+    data=issuer.read(bundle,delivery.MAX_BUNDLE)
+    started=int(clock())
+    lease,_,_,expiry,groups=delivery.unpack(data,public,binding,started)
+    check(bool(groups) and hashlib.sha256(lease).hexdigest()==status.get('lease_digest'))
+    # The publisher may start its next cycle while the previous grant remains valid.
+    # Permit that transition only for the same lease, bundle, roster and signer.
+    current=json.loads(issuer.read(status_path,4096),object_pairs_hook=issuer.unique_object)
+    check(current.get('state') in ('published','running'))
+    check(all(current.get(k)==status[k] for k in ('roster_digest','lease_digest')))
+    check(hmac.compare_digest(issuer.read(c['signing_key'],32),key))
+    check(issuer.read(bundle,delivery.MAX_BUNDLE)==data)
+    check(issuer.read(c['roster'],issuer.MAX_ROSTER)==raw)
+    # Kernel installation reserves five seconds. Do not offer unusable grants.
+    check(started<=int(clock())<expiry-5)
+    return data,lease,public,expiry,groups
+
+
 def mount(app,config_path,*,clock=time.time):
     """Explicit WSGI mount, fails closed for gateway path only; unrelated routes untouched."""
     def handle(env,start):
@@ -56,13 +82,11 @@ def mount(app,config_path,*,clock=time.time):
             if env.get('REQUEST_METHOD')!='GET' or env.get('QUERY_STRING') or not isinstance(supplied,str) or not supplied.isascii() or not hmac.compare_digest(supplied,expected):
                 start('404 Not Found',delivery.HEADERS+[('Content-Length','2')]);return [b'{}']
             state,binding=issuer.config(c)
-            status=json.loads(issuer.read(state/issuer.STATUS,4096));raw,_=issuer.roster(c,binding)
-            check(status.get('state') in ('published','running') and status.get('roster_digest')==hashlib.sha256(raw).hexdigest())
-            # Bundle and status must correspond to the same lease, not a partially published new lease.
-            bundle=state/'gateway-quota.json'; signer=Ed25519PrivateKey.from_private_bytes(issuer.read(c['signing_key'],32))
-            data=issuer.read(bundle,delivery.MAX_BUNDLE)
-            lease,*_=delivery.unpack(data,signer.public_key(),binding,int(clock()))
-            check(hashlib.sha256(lease).hexdigest()==status.get('lease_digest'))
+            raw,_=issuer.roster(c,binding)
+            data,_,_,expiry,_=current_grant(c,state,binding,raw,clock)
+            check(cfg(config_path)==c)
+            check(hmac.compare_digest(expected,'Bearer '+delivery.read_credential(c['delivery_credential'])))
+            check(int(clock())<expiry-5)
             start('200 OK',delivery.HEADERS+[('Content-Length',str(len(data)))]);return [data]
         except Exception:
             start('503 Service Unavailable',delivery.HEADERS+[('Content-Length','2')]);return [b'{}']
@@ -74,3 +98,4 @@ if __name__=='__main__':
     try:
         r=run(cfg(a.config));print(json.dumps({k:r[k] for k in ('state','approved_peers','expires_at','stripe_reads') if k in r}));raise SystemExit(0 if r['state'] in ('published','quota_hold','disabled','busy','cooldown') else 1)
     except Exception:print('VPN publication unavailable');raise SystemExit(1)
+
